@@ -3,11 +3,11 @@
 
 #include <cstddef>
 
-// Perception layout v3. Channels 0-30 are preserved from v1; the state block
-// expands to eight entries, followed by normalized motion and context channels.
+// Perception layout v4. Channels 0-49 preserve v3; HUNGER is appended for both
+// agent types and reports normalized energy deficit relative to healthy reserve.
 namespace perception
 {
-	inline constexpr std::size_t VERSION = 3;
+	inline constexpr std::size_t VERSION = 4;
 	inline constexpr std::size_t FOOD_DIRECTION = 0;
 	inline constexpr std::size_t FOOD_DISTANCE = 3;
 	inline constexpr std::size_t THREAT_DIRECTION = 4;
@@ -26,6 +26,7 @@ namespace perception
 	inline constexpr std::size_t STATE_ONE_HOT = 27;
 	inline constexpr std::size_t VELOCITY = 35;
 	inline constexpr std::size_t HEADING = 38;
+	// Feeder teacher-goal channels; deliberately zero for predator policies.
 	inline constexpr std::size_t GOAL_DIRECTION = 41;
 	inline constexpr std::size_t ENERGY_TREND = 44;
 	inline constexpr std::size_t FOOD_DENSITY = 45;
@@ -33,7 +34,8 @@ namespace perception
 	inline constexpr std::size_t THREAT_PROXIMITY = 47;
 	inline constexpr std::size_t GOAL_ALIGNMENT = 48;
 	inline constexpr std::size_t AUTONOMY = 49;
-	inline constexpr std::size_t COUNT = 50;
+	inline constexpr std::size_t HUNGER = 50;
+	inline constexpr std::size_t COUNT = 51;
 
 	// The state brain keeps its original 12 one-hot bins and adds six compact
 	// normalized context channels rather than copying the whole movement input.
@@ -44,7 +46,8 @@ namespace perception
 	inline constexpr std::size_t STATE_GOAL_ALIGNMENT = 15;
 	inline constexpr std::size_t STATE_SPEED = 16;
 	inline constexpr std::size_t STATE_AUTONOMY = 17;
-	inline constexpr std::size_t STATE_INPUT_COUNT = 18;
+	inline constexpr std::size_t STATE_HUNGER = 18;
+	inline constexpr std::size_t STATE_INPUT_COUNT = 19;
 }
 
 #endif // PERCEPTION_H

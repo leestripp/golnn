@@ -27,6 +27,11 @@ namespace state_checksum
 		add(hash, static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(value)));
 	}
 
+	inline void add(type& hash, const double value)
+	{
+		add(hash, std::bit_cast<std::uint64_t>(value));
+	}
+
 	inline void add(type& hash, const std::span<const float> values)
 	{
 		add(hash, values.size());

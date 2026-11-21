@@ -22,13 +22,15 @@ class ThreadPool;
 // Define food types
 enum FoodType : size_t {
     VEGETABLE = 0,
-    MEAT = 1
+    MEAT = 1,
+    TOXIC_VEGETABLE = 2
 };
 
 // A simple struct to represent food in the world
 struct Food {
 	size_t m_food_type;
     glm::vec3 position;
+	std::size_t age_ticks = 0;
 };
 
 // A simple struct to represent a sound event in the world for one tick
@@ -80,6 +82,12 @@ public:
 		return m_render_snapshot.load();
 	}
 	void set_brain_tier(BrainTier tier);
+	// Runtime experiment controls. Setters serialize with tick() so GUI changes
+	// cannot race worker brains, food spawning, or metabolism.
+	void set_energy_reward_learning(bool enabled);
+	void set_toxic_vegetation_probability(float probability);
+	void set_feeder_group_energy_saving(float maximum_fraction);
+	void set_food_lifetime_ticks(std::size_t ticks);
 	const glm::mat4& sensed_agent_transform(std::size_t index) const
 	{
 		return m_agent_transform_snapshot[index];
@@ -87,6 +95,7 @@ public:
 	
 private:
     // Helper functions for the simulation loop
+	void update_food_decay();
 	void update_food_regrowth();
 	void train_movement_brains();
 	void write_telemetry();
@@ -95,7 +104,8 @@ private:
 	void rebuild_food_grids();
     void handle_agent_interactions();
     void cleanup_dead_agents_and_spawn_offspring();
-    void spawn_food(size_t count, float food_area_scale, FoodType type = FoodType::VEGETABLE);
+    void spawn_food(size_t count, float food_area_scale, FoodType type = FoodType::VEGETABLE,
+		bool mix_vegetation = false);
     void spawn_agents_internal(size_t count);
     void spawn_initial_agents(size_t count);
 	
@@ -133,6 +143,12 @@ private:
 	std::size_t m_total_births = 0;
 	std::size_t m_total_deaths = 0;
 	std::size_t m_total_vegetables_eaten = 0;
+	std::size_t m_total_toxic_vegetables_eaten = 0;
+	std::size_t m_total_food_decayed = 0;
+	std::size_t m_total_predation_events = 0;
+	std::size_t m_total_meat_eaten = 0;
+	double m_total_predator_turn_angle = 0.0;
+	std::size_t m_predator_turn_samples = 0;
 	std::size_t m_vegetables_eaten_since_balance = 0;
 	std::unique_ptr<std::ofstream> m_telemetry_output;
 

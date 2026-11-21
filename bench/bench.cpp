@@ -28,6 +28,11 @@ namespace
 		std::uint32_t seed = 12345;
 		std::size_t workers = 0;
 		bool fixed_food = false;
+		bool energy_learning = true;
+		bool thermoregulation = true;
+		float toxic_probability = 0.25f;
+		float propulsion_cost = 0.02f;
+		std::size_t food_lifetime = 1800;
 		std::string telemetry_path;
 		BrainTier brain_tier = BrainTier::SMALL;
 		bool use_batched_brains = true;
@@ -39,6 +44,32 @@ namespace
 		const unsigned long parsed = std::stoul(std::string(value), &consumed);
 		if(consumed != value.size() || parsed == 0)
 			throw std::invalid_argument(std::string("invalid ") + name + ": " + std::string(value));
+		return parsed;
+	}
+
+	std::size_t parse_size_allow_zero(const std::string_view value, const char* name)
+	{
+		std::size_t consumed = 0;
+		const unsigned long parsed = std::stoul(std::string(value), &consumed);
+		if(consumed != value.size()) throw std::invalid_argument(std::string("invalid ") + name);
+		return parsed;
+	}
+
+	float parse_probability(const std::string_view value)
+	{
+		std::size_t consumed = 0;
+		const float parsed = std::stof(std::string(value), &consumed);
+		if(consumed != value.size() || parsed < 0.0f || parsed > 1.0f)
+			throw std::invalid_argument("toxic probability must be between 0 and 1");
+		return parsed;
+	}
+
+	float parse_nonnegative_float(const std::string_view value, const char* name)
+	{
+		std::size_t consumed = 0;
+		const float parsed = std::stof(std::string(value), &consumed);
+		if(consumed != value.size() || parsed < 0.0f)
+			throw std::invalid_argument(std::string(name) + " must be non-negative");
 		return parsed;
 	}
 
@@ -61,12 +92,20 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large] [--scalar-brains]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large] [--scalar-brains] [--no-energy-learning] [--no-thermoregulation] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
 				std::exit(0);
 			}
 			if(arg == "--scalar-brains")
 			{
 				options.use_batched_brains = false;
+			}
+			else if(arg == "--no-energy-learning")
+			{
+				options.energy_learning = false;
+			}
+			else if(arg == "--no-thermoregulation")
+			{
+				options.thermoregulation = false;
 			}
 			else if(arg == "--brain-tier")
 			{
@@ -80,6 +119,21 @@ namespace
 			else if(arg == "--fixed-food")
 			{
 				options.fixed_food = true;
+			}
+			else if(arg == "--toxic-probability")
+			{
+				if(++i >= argc) throw std::invalid_argument("--toxic-probability requires a value");
+				options.toxic_probability = parse_probability(argv[i]);
+			}
+			else if(arg == "--food-lifetime")
+			{
+				if(++i >= argc) throw std::invalid_argument("--food-lifetime requires a value");
+				options.food_lifetime = parse_size_allow_zero(argv[i], "food lifetime");
+			}
+			else if(arg == "--propulsion-cost")
+			{
+				if(++i >= argc) throw std::invalid_argument("--propulsion-cost requires a value");
+				options.propulsion_cost = parse_nonnegative_float(argv[i], "propulsion cost");
 			}
 			else if(arg == "--telemetry")
 			{
@@ -118,6 +172,11 @@ namespace
 		config.use_batched_brains = options.use_batched_brains;
 		config.publish_render_snapshots = false;
 		config.food_regrowth_mode = options.fixed_food ? FoodRegrowthMode::FIXED : FoodRegrowthMode::ADAPTIVE;
+		config.energy_reward_learning = options.energy_learning;
+		config.feeder_group_max_energy_saving = options.thermoregulation ? 0.15f : 0.0f;
+		config.toxic_vegetation_probability = options.toxic_probability;
+		config.movement_energy_cost_per_unit = options.propulsion_cost;
+		config.food_lifetime_ticks = options.food_lifetime;
 		config.telemetry_path = options.telemetry_path;
 		Simulation sim(options.agents, options.food, options.world, config);
 		sim.tick(); // Warm caches; every sample starts from the same seeded state.
@@ -140,10 +199,22 @@ namespace
 		          << " feeders=" << stats.feeders
 		          << " predators=" << stats.predators
 		          << " vegetation=" << stats.vegetables
+		          << " toxic_vegetation=" << stats.toxic_vegetables
 		          << " births=" << stats.total_births
 		          << " deaths=" << stats.total_deaths
 		          << " vegetation_eaten=" << stats.total_vegetables_eaten
+		          << " toxic_vegetation_eaten=" << stats.total_toxic_vegetables_eaten
+		          << " food_decayed=" << stats.total_food_decayed
+		          << " predation_events=" << stats.total_predation_events
+		          << " meat_eaten=" << stats.total_meat_eaten
+		          << " predator_turn_deg=" << stats.mean_predator_turn_angle * 180.0 / 3.14159265358979323846
+		          << " mean_age=" << stats.mean_age
+		          << " mean_energy=" << stats.mean_energy
+		          << " nearest_feeder=" << stats.mean_feeder_nearest_distance
+		          << " grouped_feeders=" << stats.grouped_feeder_fraction
 		          << " autonomy=" << stats.mean_autonomy
+		          << " energy_reward=" << stats.mean_energy_reward
+		          << " energy_advantage=" << stats.mean_energy_advantage
 		          << " rest=" << stats.state_counts[4]
 		          << " graze=" << stats.state_counts[5]
 		          << " explore=" << stats.state_counts[6]
@@ -164,6 +235,10 @@ int main(int argc, char** argv)
 		          << " world=" << options.world
 		          << " samples=" << options.samples
 		          << " seed=" << options.seed
+		          << " energy_learning=" << (options.energy_learning ? "on" : "off")
+		          << " thermoregulation=" << (options.thermoregulation ? "on" : "off")
+		          << " toxic_probability=" << options.toxic_probability
+		          << " food_lifetime=" << options.food_lifetime
 		          << " brain_tier=" << brain_tier_name(options.brain_tier)
 		          << " batched=" << (options.use_batched_brains ? "yes" : "no") << '\n';
 

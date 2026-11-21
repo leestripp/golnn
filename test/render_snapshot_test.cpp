@@ -57,4 +57,25 @@ TEST_CASE(snapshot_selection_and_concurrent_readers_are_safe)
 	CHECK(snapshot->worker_count == 2);
 }
 
+
+TEST_CASE(food_colors_distinguish_safe_toxic_and_meat_for_human_viewers)
+{
+	SimulationConfig config;
+	config.seed = 53;
+	config.worker_count = 1;
+	Simulation sim(0, 0, 100.0f, config);
+	sim.m_food.push_back({FoodType::VEGETABLE, glm::vec3(0.0f)});
+	sim.m_food.push_back({FoodType::TOXIC_VEGETABLE, glm::vec3(1.0f)});
+	sim.m_food.push_back({FoodType::MEAT, glm::vec3(2.0f)});
+
+	sim.tick();
+
+	const auto snapshot = sim.render_snapshot();
+	CHECK(snapshot->food.size() == 3);
+	if(snapshot->food.size() != 3) return;
+	CHECK(snapshot->food[0].color == glm::vec3(0.2f, 0.8f, 0.2f));
+	CHECK(snapshot->food[1].color == glm::vec3(1.0f, 0.05f, 0.05f));
+	CHECK(snapshot->food[2].color == glm::vec3(0.55f, 0.25f, 0.1f));
+}
+
 TEST_MAIN

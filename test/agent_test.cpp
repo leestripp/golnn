@@ -104,6 +104,39 @@ TEST_CASE(runtime_tier_selection_creates_mixed_population)
 	CHECK(stats.brain_tier_counts[static_cast<std::size_t>(BrainTier::LARGE)] == 1);
 }
 
+TEST_CASE(hunger_sensor_tracks_energy_deficit_for_both_agent_types)
+{
+	Agent predator = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 150.0f);
+	CHECK_NEAR(predator.satiation_energy(), 195.0f, 1e-5f);
+	CHECK_NEAR(predator.hunger(), 1.0f - 150.0f / 195.0f, 1e-5f);
+	Agent feeder = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f);
+	CHECK_NEAR(feeder.satiation_energy(), 165.0f, 1e-5f);
+	CHECK_NEAR(feeder.hunger(), 1.0f - 100.0f / 165.0f, 1e-5f);
+	for(Agent* agent : {&predator, &feeder})
+	{
+		agent->m_energy = 0.0f;
+		CHECK_NEAR(agent->hunger(), 1.0f, 1e-5f);
+		agent->m_energy = agent->satiation_energy();
+		CHECK_NEAR(agent->hunger(), 0.0f, 1e-5f);
+	}
+}
+
+TEST_CASE(overeating_wastes_surplus_and_costs_excess_energy_for_both_types)
+{
+	Agent predator = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 195.0f);
+	predator.consume_food_energy(50.0f);
+	// 50 excess beyond the 195 reserve costs 25%: 195 - 12.5.
+	CHECK_NEAR(predator.m_energy, 182.5f, 1e-5f);
+	Agent feeder = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 165.0f);
+	feeder.consume_food_energy(50.0f);
+	CHECK_NEAR(feeder.m_energy, 152.5f, 1e-5f);
+	for(const Agent* agent : {&predator, &feeder}) CHECK(agent->hunger() > 0.0f);
+
+	Agent ordinary_meal = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f);
+	ordinary_meal.consume_food_energy(50.0f);
+	CHECK_NEAR(ordinary_meal.m_energy, 150.0f, 1e-5f); // Below the 165 reserve.
+}
+
 TEST_CASE(reproduce_halves_energy_and_preserves_type_and_structure)
 {
 	Agent parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 200.0f);
@@ -161,31 +194,50 @@ TEST_CASE(feeder_roams_when_safe_and_satiated)
 {
 	Simulation sim(0, 0, 100.0f);
 	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 150.0f));
+	// A visible neighbour supplies sensory input but must not become a follow target.
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f, 5.0f, 0.0f), 150.0f));
 	sim.rebuild_spatial_grids();
 
 	sim.m_agents[0].update(sim);
 	CHECK(sim.m_agents[0].m_state == Agent::State::ROAM);
+	const auto& target = sim.m_agents[0].movement_target();
+	CHECK_NEAR(target[1], 0.0f, 1e-5f);
+	CHECK(target[2] > 0.0f);
 }
 
-TEST_CASE(predator_hunts_feeder_and_meat_but_roams_otherwise)
+TEST_CASE(predators_have_neutral_senses_without_a_pursuit_teacher)
 {
-	// Case A: feeder prey in visual range -> HUNT (highest priority).
+	// Case A: a feeder is visible as neutral prey, not as a HUNT/direction lesson.
 	Simulation simA(0, 0, 100.0f);
 	simA.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 100.0f));
 	simA.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(5.0f, 0.0f, 0.0f), 80.0f));
 	simA.rebuild_spatial_grids();
-	simA.m_agents[0].update(simA);
-	CHECK(simA.m_agents[0].m_state == Agent::State::HUNT);
+	Agent& predator = simA.m_agents[0];
+	CHECK(predator.prepare_update(simA));
+	CHECK(predator.m_state == Agent::State::ROAM);
+	CHECK_NEAR(predator.m_perception[perception::THREAT_DIRECTION], 1.0f, 1e-5f);
+	for(std::size_t i = 0; i < 3; ++i)
+		CHECK(predator.m_perception[perception::GOAL_DIRECTION + i] == 0.0f);
+	CHECK(predator.m_perception[perception::GOAL_ALIGNMENT] == 0.0f);
+	for(const float value : predator.movement_target()) CHECK(value == 0.0f);
+	const auto before_teacher_step = predator.m_brain.checksum();
+	predator.train_movement();
+	CHECK(predator.m_brain.checksum() == before_teacher_step);
+	predator.finish_update(simA);
+	CHECK(glm::length(glm::vec3(predator.m_transform[3])) <= 1.0f + 1e-5f);
 
-	// Case B: only meat in range and hungry -> HUNT.
+	// Case B: meat direction is also sensed without producing a teacher goal.
 	Simulation simB(0, 0, 100.0f);
 	simB.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 50.0f));
 	simB.m_food.push_back({FoodType::MEAT, glm::vec3(5.0f, 0.0f, 0.0f)});
 	simB.rebuild_spatial_grids();
 	simB.m_agents[0].update(simB);
-	CHECK(simB.m_agents[0].m_state == Agent::State::HUNT);
+	CHECK(simB.m_agents[0].m_state == Agent::State::ROAM);
+	CHECK_NEAR(simB.m_agents[0].m_perception[perception::FOOD_DIRECTION], 1.0f, 1e-5f);
+	CHECK(simB.m_agents[0].m_perception[perception::GOAL_ALIGNMENT] == 0.0f);
+	for(const float value : simB.m_agents[0].movement_target()) CHECK(value == 0.0f);
 
-	// Case C: satiated and nothing in range -> ROAM.
+	// Case C: an empty world uses the same neutral initial state.
 	Simulation simC(0, 0, 100.0f);
 	simC.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 200.0f));
 	simC.rebuild_spatial_grids();
@@ -209,6 +261,7 @@ TEST_CASE(perception_encodes_food_distance_energy_and_state)
 	CHECK_NEAR(feeder.m_perception[3], 5.0f, 1e-3f);
 	// [25] energy ratio: 55 / FEEDER_ENERGY_TO_REPRODUCE (110).
 	CHECK_NEAR(feeder.m_perception[25], 55.0f / 110.0f, 1e-3f);
+	CHECK_NEAR(feeder.m_perception[perception::HUNGER], 1.0f - 55.0f / 165.0f, 1e-3f);
 	// Hungry feeder with food available -> HUNT one-hot at index 29.
 	CHECK_NEAR(feeder.m_perception[29], 1.0f, 1e-6f);
 	CHECK_NEAR(feeder.m_perception[27], 0.0f, 1e-6f);
@@ -218,9 +271,9 @@ TEST_CASE(perception_encodes_food_distance_energy_and_state)
 
 TEST_CASE(perception_v2_tracks_goal_motion_and_compact_state_inputs)
 {
-	CHECK(perception::VERSION == 3);
-	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 50);
-	CHECK(Agent::STATE_BRAIN_INPUT_DIM == 18);
+	CHECK(perception::VERSION == 4);
+	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 51);
+	CHECK(Agent::STATE_BRAIN_INPUT_DIM == 19);
 	Simulation sim(0, 0, 100.0f);
 	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 55.0f));
 	sim.m_food.push_back({FoodType::VEGETABLE, glm::vec3(0.0f, 0.0f, 5.0f)});
@@ -239,6 +292,8 @@ TEST_CASE(perception_v2_tracks_goal_motion_and_compact_state_inputs)
 		== feeder.m_perception[perception::GOAL_ALIGNMENT]);
 	CHECK(feeder.m_state_input_scratch[perception::STATE_FOOD_DENSITY]
 		== feeder.m_perception[perception::FOOD_DENSITY]);
+	CHECK(feeder.m_state_input_scratch[perception::STATE_HUNGER]
+		== feeder.m_perception[perception::HUNGER]);
 }
 
 TEST_CASE(vision_has_a_rear_blind_spot_but_scent_is_omnidirectional)
@@ -338,6 +393,57 @@ TEST_CASE(reproduction_preserves_autonomy)
 	parent.m_autonomy = 0.7f;
 	const Agent child = parent.reproduce();
 	CHECK_NEAR(child.m_autonomy, 0.7f, 1e-5f);
+}
+
+
+TEST_CASE(close_feeder_groups_slightly_reduce_metabolic_energy_loss)
+{
+	SimulationConfig config;
+	config.movement_energy_cost_per_unit = 0.0f; // Isolate basal thermoregulation.
+	config.seed = 94;
+	config.worker_count = 1;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	config.food_spawn_amount = 0;
+	config.feeder_group_energy_radius = 3.0f;
+	config.feeder_group_max_energy_saving = 0.15f;
+	config.feeder_group_energy_neighbor_cap = 6;
+
+	Simulation isolated(0, 0, 100.0f, config);
+	isolated.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
+	Simulation grouped(0, 0, 100.0f, config);
+	grouped.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
+	for(int i = 0; i < 12; ++i) // Exceeds the cap; saving must remain 15%.
+		grouped.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
+
+	isolated.tick();
+	grouped.tick();
+
+	const float isolated_loss = 100.0f - isolated.m_agents.front().m_energy;
+	const float grouped_loss = 100.0f - grouped.m_agents.front().m_energy;
+	CHECK_NEAR(isolated_loss, 0.02f, 1e-5f);
+	CHECK(grouped_loss > 0.0f);
+	CHECK(grouped_loss < isolated_loss);
+	CHECK_NEAR(grouped_loss, isolated_loss * 0.85f, 1e-5f);
+}
+
+TEST_CASE(cohesion_metrics_measure_distance_and_grouped_fraction)
+{
+	SimulationConfig config;
+	config.seed = 97;
+	config.worker_count = 1;
+	config.feeder_group_energy_radius = 3.0f;
+	Simulation sim(0, 0, 100.0f, config);
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(2.0f, 0.0f, 0.0f), 100.0f));
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(20.0f, 0.0f, 0.0f), 100.0f));
+	sim.rebuild_spatial_grids();
+
+	const EcologyStats stats = sim.ecology_stats();
+	CHECK(stats.feeders == 3);
+	CHECK(stats.grouped_feeders == 2);
+	CHECK_NEAR(stats.grouped_feeder_fraction, 2.0 / 3.0, 1e-6);
+	CHECK_NEAR(stats.mean_feeder_nearest_distance, 22.0 / 3.0, 1e-5);
+	CHECK_NEAR(stats.feeder_group_radius, 3.0, 1e-6);
 }
 
 TEST_MAIN

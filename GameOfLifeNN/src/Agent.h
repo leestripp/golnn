@@ -46,11 +46,16 @@ public:
 	void train_movement();
 	void finish_update(const Simulation& world);
 	bool movement_pending() const { return m_movement_pending; }
+	bool has_movement_teacher_target() const { return m_type != AgentType::PREDATOR; }
 	BrainTier brain_tier() const { return m_brain_tier; }
 	static constexpr float movement_rotation_weight() { return ROTATION_WEIGHT; }
 	const std::vector<float>& movement_target() const { return m_movement_target; }
 	
 	bool isDead() const;
+	float satiation_energy() const;
+	float hunger() const;
+	// Positive food energy beyond healthy reserve is wasted and penalized.
+	void consume_food_energy(float amount);
 	bool canReproduce() const;
 	Agent reproduce();
 	
@@ -67,6 +72,10 @@ public:
 	int m_age;
 	State m_state;	 // The current state of the agent
 	float m_autonomy = 0.0f; // 0 = teacher-selected, 1 = network-selected
+	// Generic outcome telemetry for the previous policy transition. These are
+	// energy deltas only: no food-type or social-behaviour labels are involved.
+	float m_last_energy_reward = 0.0f;
+	float m_last_energy_advantage = 0.0f;
 	glm::vec3 m_color; // Final color for visualization, adjusted for energy
 	AgentType m_type;  // The type of agent
  	
@@ -93,6 +102,8 @@ private:
 	State select_state(const Simulation& world, State teacher_state);
 	void prepare_brain_target(std::vector<float>& perception_vector);
 	void train_state_brain(State teacher_state);
+	float metabolic_energy_decay(const Simulation& world);
+	void learn_from_energy_reward(const Simulation& world, float energy_delta);
 	// Fills and returns the reused m_perception scratch buffer. update() writes
 	// the state one-hot indices [27-30] into it after calling this.
 	std::vector<float>& perceive(const Simulation& world);
@@ -100,7 +111,6 @@ private:
 	// These are the target positions for the RNN inputs, updated each tick.
 	// They are set to zero if no target is available in the current state.
 	glm::vec3 m_food_pos;
-	glm::vec3 m_follow_agent_pos; // For roaming with other feeders
 	glm::vec3 m_threat_pos;	   // Position of predator to flee from, or prey to hunt
 	BrainTier m_brain_tier;
 	bool m_movement_pending = false;
@@ -114,6 +124,20 @@ private:
 	std::mt19937 m_rng; // Per-agent stream: safe for parallel updates and reproduction
 	size_t m_state_brain_hidden_dim; // Number of neurons in the state brain's hidden layer
 	lsRNN m_state_brain;	   // New state-selection brain
+
+	// One-transition policy memory. The action is selected from the state-policy
+	// softmax, then reinforced/discouraged by the next tick's actual energy delta.
+	std::vector<float> m_previous_policy_input;
+	std::size_t m_previous_policy_action = 0;
+	bool m_policy_action_pending = false;
+	// Predator movement uses the same energy outcome as the state policy, but
+	// credits the previously sampled continuous action instead of a teacher target.
+	std::vector<float> m_previous_movement_input;
+	std::vector<float> m_previous_movement_action;
+	glm::mat4 m_previous_movement_state{1.0f};
+	bool m_movement_action_pending = false;
+	float m_energy_reward_baseline = 0.0f;
+	std::vector<std::size_t> m_group_neighbour_scratch;
 	
 	// batch learning
 	size_t m_gradient_accumulation_step;
@@ -133,13 +157,15 @@ private:
 	
 	// Agent Type Specific Parameters
 	static constexpr float FEEDER_ENERGY_DECAY = 0.02f;
-	static constexpr float PREDATOR_ENERGY_DECAY = 0.05f;
+	static constexpr float PREDATOR_ENERGY_DECAY = 0.02f;
 	
 	static constexpr float FEEDER_ENERGY_TO_REPRODUCE = 110.0f;
 	static constexpr float PREDATOR_ENERGY_TO_REPRODUCE = 130.0f;
+	static constexpr float SATIATION_RESERVE_MULTIPLIER = 1.5f;
+	static constexpr float OVEREATING_EXCESS_PENALTY = 0.25f;
 	
 	// State transition parameters
-	static constexpr float ROAM_FOLLOW_RADIUS_SQ = 100.0f; // units squared
+	static constexpr float FRIEND_DETECTION_RADIUS_SQ = 100.0f; // units squared
 	
 	// New Sensor Parameters
 	static constexpr float BOUNDARY_THRESHOLD = 1.0f;

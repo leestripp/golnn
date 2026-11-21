@@ -32,6 +32,10 @@ public:
 	void reset();
 	// The process_step function now takes a max_speed parameter to clamp the translation.
 	const glm::mat4& process_step(const vector<float>& command, float max_speed);
+	// Sample a continuous Gaussian movement policy. The raw seven outputs are
+	// retained so the next energy outcome can supply its REINFORCE gradient.
+	const glm::mat4& process_policy_step(const vector<float>& command, float max_speed,
+		float translation_stddev, float rotation_stddev, std::mt19937& rng, vector<float>& sampled_action);
 	const glm::mat4& get_state() const;
 	
 	// Manually sets the hidden state of the RNN. Essential for Teacher Forcing.
@@ -43,6 +47,8 @@ public:
 
 	// This function now only calculates and accumulates gradients for one step.
 	void train_step(const vector<float>& command, const vector<float>& target_params, float rotation_weight);
+	void policy_gradient_step(const vector<float>& command, const vector<float>& sampled_action,
+		float translation_stddev, float rotation_stddev, float advantage);
 	// All brains must have identical layer dimensions. Inputs/targets are arrays
 	// of pointers to per-agent scratch, so batching adds no steady-state copies.
 	static void train_batch(std::span<ls3DRNN* const> brains,

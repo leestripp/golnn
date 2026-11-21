@@ -17,6 +17,9 @@ TEST_CASE(process_step_returns_finite_transform_with_clamped_translation)
 
 	const glm::vec3 translation(t[3]);
 	CHECK(glm::length(translation) <= 2.0f + 1e-5f); // max_speed clamp
+	float angle = glm::angle(glm::quat_cast(t));
+	if(angle > glm::pi<float>()) angle = 2.0f * glm::pi<float>() - angle;
+	CHECK(angle < glm::radians(45.0f)); // shared identity-anchored rotation
 }
 
 TEST_CASE(get_prediction_has_seven_params)
@@ -100,6 +103,58 @@ TEST_CASE(batched_training_matches_scalar_reference_exactly)
 		batched[i].process_step(input_values[i], 1.0f);
 		CHECK(scalar[i].checksum() == batched[i].checksum());
 	}
+}
+
+TEST_CASE(continuous_policy_sampling_is_deterministic_and_speed_bounded)
+{
+	ls3DRNN first(3, {5}, 123);
+	ls3DRNN second(3, {5}, 123);
+	const vector<float> command{0.2f, -0.1f, 0.4f};
+	std::mt19937 first_rng(7);
+	std::mt19937 second_rng(7);
+	vector<float> first_action;
+	vector<float> second_action;
+	const glm::mat4 first_transform = first.process_policy_step(command, 1.0f, 0.1f, 0.02f, first_rng, first_action);
+	const glm::mat4 second_transform = second.process_policy_step(command, 1.0f, 0.1f, 0.02f, second_rng, second_action);
+	CHECK(first_action == second_action);
+	CHECK(first_transform == second_transform);
+	CHECK(first_action.size() == 7);
+	CHECK(glm::length(glm::vec3(first_transform[3])) <= 1.0f + 1e-5f);
+	for(const float value : first_action) CHECK(std::isfinite(value));
+}
+
+TEST_CASE(policy_rotation_is_identity_anchored_with_small_turns)
+{
+	ls3DRNN brain(3, {5}, 123);
+	const vector<float> command{0.2f, -0.1f, 0.4f};
+	std::mt19937 rng(7);
+	vector<float> sampled_action;
+	const glm::mat4 transform = brain.process_policy_step(command, 1.0f, 0.1f, 0.02f, rng, sampled_action);
+	float angle = glm::angle(glm::quat_cast(transform));
+	if(angle > glm::pi<float>()) angle = 2.0f * glm::pi<float>() - angle;
+	CHECK(angle < glm::radians(45.0f));
+	for(std::size_t i = 3; i < sampled_action.size(); ++i)
+		CHECK(std::abs(sampled_action[i]) < 0.25f);
+}
+
+TEST_CASE(movement_policy_gradient_follows_the_energy_advantage_sign)
+{
+	const vector<float> command{0.2f, -0.1f, 0.4f};
+	ls3DRNN positive(3, {5}, 99);
+	ls3DRNN negative(3, {5}, 99);
+	const vector<float> initial_mean = positive.get_prediction(command);
+	vector<float> sampled_action = initial_mean;
+	sampled_action[0] += 0.5f;
+	positive.policy_gradient_step(command, sampled_action, 0.1f, 0.02f, 0.5f);
+	negative.policy_gradient_step(command, sampled_action, 0.1f, 0.02f, -0.5f);
+	positive.apply_and_clear_gradients(0.01f, 1);
+	negative.apply_and_clear_gradients(0.01f, 1);
+	const vector<float> positive_mean = positive.get_prediction(command);
+	const vector<float> negative_mean = negative.get_prediction(command);
+	CHECK(positive_mean[0] > initial_mean[0]);
+	CHECK(negative_mean[0] < initial_mean[0]);
+	for(const float value : positive_mean) CHECK(std::isfinite(value));
+	for(const float value : negative_mean) CHECK(std::isfinite(value));
 }
 
 TEST_MAIN

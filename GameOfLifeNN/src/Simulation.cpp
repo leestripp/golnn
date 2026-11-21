@@ -8,6 +8,7 @@
 #include <string>
 #include <fstream>
 #include <cmath>
+#include <limits>
 
 Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_size, SimulationConfig config)
 	: m_world_size(world_size),
@@ -29,13 +30,15 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 		m_telemetry_output = std::make_unique<std::ofstream>(m_config.telemetry_path);
 		if(!*m_telemetry_output)
 			throw std::runtime_error("Unable to open telemetry file: " + m_config.telemetry_path);
-		*m_telemetry_output << "tick,feeders,predators,vegetables,meat,births,deaths,"
-		                       "vegetables_eaten,mean_energy,mean_age,mean_autonomy,idle,roam,hunt,flee,rest,graze,explore,investigate,"
+		*m_telemetry_output << "tick,feeders,predators,vegetables,toxic_vegetables,meat,births,deaths,"
+		                       "vegetables_eaten,toxic_vegetables_eaten,food_decayed,predation_events,meat_eaten,mean_energy,mean_age,mean_autonomy,mean_energy_reward,mean_energy_advantage,predator_turn_radians,"
+		                       "mean_feeder_nearest_distance,grouped_feeder_fraction,grouped_feeders,feeder_group_radius,idle,roam,hunt,flee,rest,graze,explore,investigate,"
 		                       "brain_small,brain_medium,brain_large\n";
 	}
 	// Initialize with a few agents and some food
 	spawn_initial_agents(initial_agents);
 	spawn_new_food(initial_food, 0.8f); // This will spawn VEGETABLE food by default
+	rebuild_spatial_grids();
 	publish_render_snapshot();
 }
 
@@ -48,6 +51,7 @@ void Simulation::tick() {
 	// of being cleared before any agent can hear them.
 	m_audible_sound_events.swap(m_sound_events);
 	m_sound_events.clear();
+	update_food_decay();
 	update_food_regrowth();
 	
 	// Rebuild the spatial indices for this tick (O(n)). All proximity queries
@@ -66,6 +70,22 @@ void Simulation::tick() {
 		for(std::size_t i = begin; i < end; ++i) m_agents[i].finish_update(*this);
 	});
 
+	// Accumulate a lifetime movement metric so final CSVs retain useful action
+	// diagnostics even when predators later become extinct.
+	for(const Agent& agent : m_agents)
+	{
+		if(agent.m_type != Agent::AgentType::PREDATOR || agent.isDead()) continue;
+		const glm::vec3 previous_forward = glm::normalize(glm::vec3(agent.m_prev_transform[2]));
+		const glm::vec3 current_forward = glm::normalize(glm::vec3(agent.m_transform[2]));
+		const float turn_angle = std::acos(std::clamp(
+			glm::dot(previous_forward, current_forward), -1.0f, 1.0f));
+		if(std::isfinite(turn_angle))
+		{
+			m_total_predator_turn_angle += turn_angle;
+			++m_predator_turn_samples;
+		}
+	}
+
 	// Agents moved during update; food stayed put. Refresh only agent grids.
 	rebuild_agent_grids();
 
@@ -74,6 +94,10 @@ void Simulation::tick() {
 	
 	// 3. Handle death and reproduction
 	cleanup_dead_agents_and_spawn_offspring();
+
+	// Cleanup can compact agents and append offspring, so refresh indices before
+	// cohesion telemetry queries them through the feeder grid.
+	rebuild_agent_grids();
 
 	// 4. Publish ecology telemetry and the latest immutable render snapshot.
 	++m_tick_count;
@@ -113,7 +137,8 @@ void Simulation::rebuild_food_grids()
 	m_meat_grid.clear();
 	for (size_t i = 0; i < m_food.size(); ++i)
 	{
-		if (m_food[i].m_food_type == FoodType::VEGETABLE)
+		if (m_food[i].m_food_type == FoodType::VEGETABLE
+			|| m_food[i].m_food_type == FoodType::TOXIC_VEGETABLE)
 			m_vegetable_grid.insert(m_food[i].position, i);
 		else
 			m_meat_grid.insert(m_food[i].position, i);
@@ -141,8 +166,9 @@ void Simulation::handle_agent_interactions()
 		}
 	}
 
-	// --- Phase 1: Feeders eat VEGETABLE food ---
-	// This is handled first as it's a simple, non-conflicting action.
+	// --- Phase 1: Feeders eat either kind of vegetation ---
+	// This is handled first as it's a simple, non-conflicting action. Both plant
+	// types have identical detection/eating rules; only their energy result differs.
 	// Eating radius is 1 unit, far below the grid cell size, so each feeder
 	// only inspects its own cell (plus a boundary ring).
 	const float eat_radius = sqrt(MIN_DIST_TO_EAT_SQ);
@@ -152,7 +178,12 @@ void Simulation::handle_agent_interactions()
 			if (food_eaten[i]) return;
 
 			if (glm::distance2(agent_pos, m_food[i].position) < MIN_DIST_TO_EAT_SQ) {
-				feeder->m_energy += 50.0f;
+				if(m_food[i].m_food_type == FoodType::TOXIC_VEGETABLE)
+				{
+					feeder->m_energy -= m_config.toxic_vegetation_energy_penalty;
+					++m_total_toxic_vegetables_eaten;
+				}
+				else feeder->consume_food_energy(m_config.vegetation_energy_gain);
 				++m_total_vegetables_eaten;
 				++m_vegetables_eaten_since_balance;
 				food_eaten[i] = true;
@@ -183,13 +214,14 @@ void Simulation::handle_agent_interactions()
 		});
 
 		if (closest_feeder_prey) {
-			predator->m_energy += PREDATION_ENERGY_TRANSFER;
+			++m_total_predation_events;
+			predator->consume_food_energy(PREDATION_ENERGY_TRANSFER);
 			closest_feeder_prey->m_energy -= PREDATION_ENERGY_TRANSFER;
 			m_sound_events.push_back({glm::vec3(closest_feeder_prey->m_transform[3]), 1.0f});
 			action_taken = true;
 		}
 
-		if (action_taken) continue; // Predator has acted, move to the next one.
+		if (action_taken) continue;
 
 		// Priority 2: Eat Meat
 		int closest_meat_index = -1;
@@ -205,13 +237,14 @@ void Simulation::handle_agent_interactions()
 		});
 
 		if (closest_meat_index != -1) {
-			predator->m_energy += 50.0f;
+			++m_total_meat_eaten;
+			predator->consume_food_energy(50.0f);
 			food_eaten[closest_meat_index] = true;
 			m_sound_events.push_back({m_food[closest_meat_index].position, 0.5f});
 			action_taken = true;
 		}
 
-		if (action_taken) continue; // Predator has acted, move to the next one.
+		if (action_taken) continue;
 
 		// Priority 3: Hunt other Predators (Cannibalism)
 		Agent* closest_predator_prey = nullptr;
@@ -228,7 +261,8 @@ void Simulation::handle_agent_interactions()
 		});
 
 		if (closest_predator_prey) {
-			predator->m_energy += PREDATION_ENERGY_TRANSFER;
+			++m_total_predation_events;
+			predator->consume_food_energy(PREDATION_ENERGY_TRANSFER);
 			closest_predator_prey->m_energy -= PREDATION_ENERGY_TRANSFER;
 			m_sound_events.push_back({glm::vec3(closest_predator_prey->m_transform[3]), 1.0f});
 		}
@@ -316,7 +350,7 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 }
 
 
-void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type)
+void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type, const bool mix_vegetation)
 {
 	std::uniform_real_distribution<float> dis(-1.0f, 1.0f);
 	std::uniform_real_distribution<float> chance(0.0f, 1.0f);
@@ -327,12 +361,18 @@ void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type)
 	for(size_t i = 0; i < count; ++i)
 	{
 		if(m_food.size() >= m_config.max_food) break;
+		const FoodType item_type = mix_vegetation && type == FoodType::VEGETABLE
+			&& m_config.toxic_vegetation_probability > 0.0f
+			&& chance(m_rng) < m_config.toxic_vegetation_probability
+			? FoodType::TOXIC_VEGETABLE : type;
 		glm::vec3 pos(dis(m_rng) * food_spawn_radius,
 			dis(m_rng) * food_spawn_radius, dis(m_rng) * food_spawn_radius);
 
 		// Vegetation propagates locally from an existing plant most of the time.
 		// The remaining spawns seed new patches, preventing one global clump.
-		if(type == FoodType::VEGETABLE && !m_food.empty()
+		const bool is_vegetation = item_type == FoodType::VEGETABLE
+			|| item_type == FoodType::TOXIC_VEGETABLE;
+		if(is_vegetation && !m_food.empty()
 			&& chance(m_rng) < m_config.vegetation_cluster_probability)
 		{
 			const std::size_t first = std::uniform_int_distribution<std::size_t>(0, m_food.size() - 1)(m_rng);
@@ -340,7 +380,7 @@ void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type)
 			for(std::size_t offset = 0; offset < m_food.size(); ++offset)
 			{
 				const Food& candidate = m_food[(first + offset) % m_food.size()];
-				if(candidate.m_food_type == FoodType::VEGETABLE)
+				if(candidate.m_food_type == item_type)
 				{
 					parent = &candidate;
 					break;
@@ -357,7 +397,7 @@ void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type)
 				pos.z = std::clamp(pos.z, -half_world_size, half_world_size);
 			}
 		}
-		m_food.push_back({type, pos});
+		m_food.push_back({item_type, pos});
 	}
 }
 
@@ -365,7 +405,7 @@ void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type)
 void Simulation::spawn_new_food(size_t count, float food_area_scale)
 {
 	std::lock_guard<std::mutex> lock(m_data_mutex);
-	spawn_food(count, food_area_scale, FoodType::VEGETABLE);
+	spawn_food(count, food_area_scale, FoodType::VEGETABLE, true);
 }
 
 
@@ -439,7 +479,7 @@ void Simulation::train_movement_brains()
 	}
 	for(Agent& agent : m_agents)
 	{
-		if(!agent.movement_pending()) continue;
+		if(!agent.movement_pending() || !agent.has_movement_teacher_target()) continue;
 		const std::size_t tier = static_cast<std::size_t>(agent.brain_tier());
 		MovementBatch& batch = m_movement_batches[tier];
 		batch.agents.push_back(&agent);
@@ -468,6 +508,27 @@ void Simulation::train_movement_brains()
 	}
 }
 
+void Simulation::update_food_decay()
+{
+	// Age every item even while decay is disabled. Changing the lifetime later
+	// therefore applies to the item's true age rather than restarting the clock.
+	std::size_t write = 0;
+	for(std::size_t read = 0; read < m_food.size(); ++read)
+	{
+		Food& food = m_food[read];
+		if(food.age_ticks < std::numeric_limits<std::size_t>::max()) ++food.age_ticks;
+		if(m_config.food_lifetime_ticks > 0
+			&& food.age_ticks >= m_config.food_lifetime_ticks)
+		{
+			++m_total_food_decayed;
+			continue;
+		}
+		if(write != read) m_food[write] = std::move(food);
+		++write;
+	}
+	m_food.resize(write);
+}
+
 void Simulation::update_food_regrowth()
 {
 	++m_food_spawn_timer;
@@ -475,7 +536,7 @@ void Simulation::update_food_regrowth()
 	{
 		if(m_food_spawn_timer >= m_config.food_spawn_interval_ticks)
 		{
-			spawn_food(m_config.food_spawn_amount, 0.8f, FoodType::VEGETABLE);
+			spawn_food(m_config.food_spawn_amount, 0.8f, FoodType::VEGETABLE, true);
 			m_food_spawn_timer = 0;
 		}
 		return;
@@ -487,7 +548,8 @@ void Simulation::update_food_regrowth()
 		}));
 	const std::size_t vegetable_count = static_cast<std::size_t>(std::count_if(
 		m_food.begin(), m_food.end(), [](const Food& food) {
-			return food.m_food_type == FoodType::VEGETABLE;
+			return food.m_food_type == FoodType::VEGETABLE
+				|| food.m_food_type == FoodType::TOXIC_VEGETABLE;
 		}));
 
 	// A small emergency floor prevents a zero-food tick from becoming an
@@ -504,7 +566,7 @@ void Simulation::update_food_regrowth()
 	const std::size_t deficit = target > vegetable_count ? target - vegetable_count : 0;
 	const std::size_t requested = deficit + m_vegetables_eaten_since_balance;
 	const std::size_t spawn_count = std::min(requested, m_config.max_food_per_balance);
-	if(spawn_count > 0) spawn_food(spawn_count, 0.8f, FoodType::VEGETABLE);
+	if(spawn_count > 0) spawn_food(spawn_count, 0.8f, FoodType::VEGETABLE, true);
 	m_vegetables_eaten_since_balance = 0;
 }
 
@@ -515,14 +577,53 @@ EcologyStats Simulation::ecology_stats() const
 	stats.total_births = m_total_births;
 	stats.total_deaths = m_total_deaths;
 	stats.total_vegetables_eaten = m_total_vegetables_eaten;
+	stats.total_food_decayed = m_total_food_decayed;
+	stats.total_predation_events = m_total_predation_events;
+	stats.total_meat_eaten = m_total_meat_eaten;
+	if(m_predator_turn_samples > 0)
+		stats.mean_predator_turn_angle = m_total_predator_turn_angle
+			/ static_cast<double>(m_predator_turn_samples);
+	stats.total_toxic_vegetables_eaten = m_total_toxic_vegetables_eaten;
+	stats.feeder_group_radius = m_config.feeder_group_energy_radius;
+	double nearest_distance_sum = 0.0;
+	std::size_t feeders_with_neighbours = 0;
 	double energy_sum = 0.0;
-	for(const Agent& agent : m_agents)
+	for(std::size_t i = 0; i < m_agents.size(); ++i)
 	{
-		if(agent.m_type == Agent::AgentType::FEEDER) ++stats.feeders;
+		const Agent& agent = m_agents[i];
+		if(agent.m_type == Agent::AgentType::FEEDER)
+		{
+			++stats.feeders;
+			const glm::vec3 position = agent.m_transform[3];
+			float nearest_sq = std::numeric_limits<float>::max();
+			bool grouped = false;
+			const float radius = static_cast<float>(stats.feeder_group_radius);
+			const float radius_sq = radius * radius;
+			// The grid bounds the candidate cells; the nearest-neighbour query may
+			// cover the world for isolated feeders, while grouping uses the small
+			// configured thermoregulation radius. Duplicate cell hits are harmless.
+			m_feeder_grid.visit(position, m_world_size, [&](const std::size_t j) {
+				if(i == j || j >= m_agents.size()) return;
+				const Agent& other = m_agents[j];
+				if(other.m_type != Agent::AgentType::FEEDER || other.isDead()) return;
+				const float distance_sq = glm::length2(
+					glm::vec3(other.m_transform[3]) - position);
+				nearest_sq = std::min(nearest_sq, distance_sq);
+				grouped = grouped || distance_sq < radius_sq;
+			});
+			if(nearest_sq < std::numeric_limits<float>::max())
+			{
+				nearest_distance_sum += std::sqrt(nearest_sq);
+				++feeders_with_neighbours;
+			}
+			if(grouped) ++stats.grouped_feeders;
+		}
 		else ++stats.predators;
 		energy_sum += agent.m_energy;
 		stats.mean_age += static_cast<double>(agent.m_age);
 		stats.mean_autonomy += static_cast<double>(agent.m_autonomy);
+		stats.mean_energy_reward += static_cast<double>(agent.m_last_energy_reward);
+		stats.mean_energy_advantage += static_cast<double>(agent.m_last_energy_advantage);
 		const auto state_index = static_cast<std::size_t>(agent.m_state);
 		if(state_index < stats.state_counts.size()) ++stats.state_counts[state_index];
 		const auto tier_index = static_cast<std::size_t>(agent.brain_tier());
@@ -530,14 +631,26 @@ EcologyStats Simulation::ecology_stats() const
 	}
 	for(const Food& food : m_food)
 	{
-		if(food.m_food_type == FoodType::VEGETABLE) ++stats.vegetables;
-		else ++stats.meat;
+		if(food.m_food_type == FoodType::MEAT) ++stats.meat;
+		else
+		{
+			++stats.vegetables;
+			if(food.m_food_type == FoodType::TOXIC_VEGETABLE) ++stats.toxic_vegetables;
+		}
 	}
+	if(feeders_with_neighbours > 0)
+		stats.mean_feeder_nearest_distance = nearest_distance_sum
+			/ static_cast<double>(feeders_with_neighbours);
+	if(stats.feeders > 0)
+		stats.grouped_feeder_fraction = static_cast<double>(stats.grouped_feeders)
+			/ static_cast<double>(stats.feeders);
 	if(!m_agents.empty())
 	{
 		stats.mean_energy = energy_sum / static_cast<double>(m_agents.size());
 		stats.mean_age /= static_cast<double>(m_agents.size());
 		stats.mean_autonomy /= static_cast<double>(m_agents.size());
+		stats.mean_energy_reward /= static_cast<double>(m_agents.size());
+		stats.mean_energy_advantage /= static_cast<double>(m_agents.size());
 	}
 	return stats;
 }
@@ -566,8 +679,9 @@ void Simulation::publish_render_snapshot()
 	}
 	for(const Food& food : m_food)
 	{
-		const glm::vec3 color = food.m_food_type == FoodType::MEAT
-			? glm::vec3(0.8f, 0.2f, 0.2f) : glm::vec3(0.2f, 0.8f, 0.2f);
+		glm::vec3 color(0.2f, 0.8f, 0.2f);
+		if(food.m_food_type == FoodType::TOXIC_VEGETABLE) color = glm::vec3(1.0f, 0.05f, 0.05f);
+		else if(food.m_food_type == FoodType::MEAT) color = glm::vec3(0.55f, 0.25f, 0.1f);
 		snapshot.food.push_back({food.position, color});
 	}
 	m_render_write_index = slot_index;
@@ -582,9 +696,13 @@ void Simulation::write_telemetry()
 	if(m_tick_count % interval != 0) return;
 	const EcologyStats stats = ecology_stats();
 	*m_telemetry_output << stats.tick << ',' << stats.feeders << ',' << stats.predators << ','
-		<< stats.vegetables << ',' << stats.meat << ',' << stats.total_births << ','
-		<< stats.total_deaths << ',' << stats.total_vegetables_eaten << ','
-		<< stats.mean_energy << ',' << stats.mean_age << ',' << stats.mean_autonomy;
+		<< stats.vegetables << ',' << stats.toxic_vegetables << ',' << stats.meat << ',' << stats.total_births << ','
+		<< stats.total_deaths << ',' << stats.total_vegetables_eaten << ',' << stats.total_toxic_vegetables_eaten << ','
+		<< stats.total_food_decayed << ',' << stats.total_predation_events << ',' << stats.total_meat_eaten << ','
+		<< stats.mean_energy << ',' << stats.mean_age << ',' << stats.mean_autonomy << ','
+		<< stats.mean_energy_reward << ',' << stats.mean_energy_advantage << ','
+		<< stats.mean_predator_turn_angle << ',' << stats.mean_feeder_nearest_distance << ',' << stats.grouped_feeder_fraction << ','
+		<< stats.grouped_feeders << ',' << stats.feeder_group_radius;
 	for(const std::size_t count : stats.state_counts) *m_telemetry_output << ',' << count;
 	for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
 		*m_telemetry_output << ',' << stats.brain_tier_counts[tier];
@@ -606,6 +724,31 @@ void Simulation::set_brain_tier(const BrainTier tier)
 	m_config.brain_tier = tier;
 }
 
+void Simulation::set_energy_reward_learning(const bool enabled)
+{
+	std::lock_guard lock(m_data_mutex);
+	m_config.energy_reward_learning = enabled;
+}
+
+void Simulation::set_toxic_vegetation_probability(const float probability)
+{
+	std::lock_guard lock(m_data_mutex);
+	m_config.toxic_vegetation_probability = std::clamp(probability, 0.0f, 1.0f);
+}
+
+void Simulation::set_feeder_group_energy_saving(const float maximum_fraction)
+{
+	std::lock_guard lock(m_data_mutex);
+	// Values above one would turn metabolism into an energy source.
+	m_config.feeder_group_max_energy_saving = std::clamp(maximum_fraction, 0.0f, 1.0f);
+}
+
+void Simulation::set_food_lifetime_ticks(const std::size_t ticks)
+{
+	std::lock_guard lock(m_data_mutex);
+	m_config.food_lifetime_ticks = ticks;
+}
+
 std::size_t Simulation::worker_count() const
 {
 	return m_thread_pool->size();
@@ -625,6 +768,7 @@ state_checksum::type Simulation::state_checksum() const
 		::state_checksum::add(hash, food.position.x);
 		::state_checksum::add(hash, food.position.y);
 		::state_checksum::add(hash, food.position.z);
+		::state_checksum::add(hash, food.age_ticks);
 	}
 	for(const auto* sounds : {&m_sound_events, &m_audible_sound_events})
 	{
@@ -642,6 +786,11 @@ state_checksum::type Simulation::state_checksum() const
 	::state_checksum::add(hash, m_total_births);
 	::state_checksum::add(hash, m_total_deaths);
 	::state_checksum::add(hash, m_total_vegetables_eaten);
+	::state_checksum::add(hash, m_total_predation_events);
+	::state_checksum::add(hash, m_total_meat_eaten);
+	::state_checksum::add(hash, m_total_predator_turn_angle);
+	::state_checksum::add(hash, m_predator_turn_samples);
+	::state_checksum::add(hash, m_total_toxic_vegetables_eaten);
 	::state_checksum::add(hash, m_vegetables_eaten_since_balance);
 	return hash;
 }

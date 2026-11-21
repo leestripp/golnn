@@ -16,21 +16,38 @@
 #include <glibmm/main.h>
 #include <gtkmm/box.h>
 #include <gtkmm/label.h>
+#include <gtkmm/adjustment.h>
+#include <gtkmm/button.h>
+#include <gtkmm/scale.h>
+#include <gtkmm/scrolledwindow.h>
+#include <gtkmm/separator.h>
+#include <gtkmm/settings.h>
+#include <gtkmm/switch.h>
 #include <gdkmm/graphene_point.h>
 
 #include <sigc++/connection.h>
 #include <gdk/gdkkeysyms.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <iomanip>
+#include <sstream>
 #include <stop_token>
 #include <thread>
 
 namespace
 {
+	std::string fixed_number(const double value, const int digits = 1)
+	{
+		std::ostringstream text;
+		text << std::fixed << std::setprecision(digits) << value;
+		return text.str();
+	}
+
 	std::size_t initial_agent_count()
 	{
 		const char* value = std::getenv("GOLNN_INITIAL_AGENTS");
@@ -51,6 +68,10 @@ private:
 	bool on_key_pressed(guint keyval, guint, Gdk::ModifierType state);
 	void on_key_released(guint keyval, guint, Gdk::ModifierType state);
 	void setup_world_bounds();
+	void setup_experiment_panel();
+	void add_section_heading(const Glib::ustring& text);
+	void add_switch_row(const Glib::ustring& text, Gtk::Switch& control);
+	void update_experiment_metrics(const EcologyStats& stats);
 	void run_simulation(std::stop_token stop_token);
 	void stop_simulation();
 #ifdef GOLNN_HAS_VULKAN
@@ -61,6 +82,18 @@ private:
 	Glib::RefPtr<Gtk::Application> m_app;
 	Gtk::Window m_window;
 	Gtk::Box m_main_box;
+	Gtk::Box m_content_box;
+	Gtk::Box m_side_panel;
+	Gtk::ScrolledWindow m_side_scroller;
+	Gtk::Switch m_energy_learning_switch;
+	Gtk::Switch m_thermoregulation_switch;
+	Gtk::Scale m_toxic_probability_scale;
+	Gtk::Scale m_food_lifetime_scale;
+	Gtk::Button m_pause_button;
+	Gtk::Label m_cohesion_label;
+	Gtk::Label m_food_outcomes_label;
+	Gtk::Label m_survival_label;
+	Gtk::Label m_learning_label;
 	Gtk::Label m_info_label;
 	Gtk::Label m_stats_label;
 	ls3DGraph m_graph;
@@ -87,6 +120,7 @@ private:
 	bool m_key_s = false;
 	bool m_key_d = false;
 	bool m_key_shift = false;
+	std::atomic<bool> m_paused{false};
 	static constexpr int TICK_RATE_MS = 33;
 };
 
@@ -104,9 +138,17 @@ Game::Game()
 
 void Game::on_startup()
 {
-	m_window.set_default_size(1280, 720);
+	// The simulation is a dark 3D scene; request the matching GTK variant so
+	// fallback decorations, switches, scales, and the side panel agree with it.
+	if(const auto settings = Gtk::Settings::get_default())
+		settings->property_gtk_interface_color_scheme() = Gtk::InterfaceColorScheme::DARK;
+	m_window.set_size_request(1100, 650);
+	m_window.set_default_size(1440, 800);
 	m_main_box.set_orientation(Gtk::Orientation::VERTICAL);
 	m_main_box.set_spacing(5);
+	m_content_box.set_orientation(Gtk::Orientation::HORIZONTAL);
+	m_content_box.set_expand(true);
+	setup_experiment_panel();
 	m_info_label.set_text("Controls: [W][A][S][D] Camera | [LMB+Drag] Look | [Shift] Sprint | "
 		"[E] Spawn Agents | [R] Spawn Food | [1/2/3] Brain Tier | [Esc] Quit");
 	m_info_label.set_wrap(true);
@@ -116,16 +158,19 @@ void Game::on_startup()
 	{
 		m_window.set_title("GameOfLifeNN - Vulkan");
 		m_vulkan_placeholder.set_expand(true);
-		m_main_box.append(m_vulkan_placeholder);
+		m_content_box.append(m_vulkan_placeholder);
 	}
 	else
 #endif
 	{
 		m_window.set_title("GameOfLifeNN - OpenGL");
 		m_graph.set_expand(true);
-		m_main_box.append(m_graph);
+		m_content_box.append(m_graph);
 	}
+	m_content_box.append(m_side_scroller);
+	m_main_box.append(m_content_box);
 	m_main_box.append(m_info_label);
+	m_stats_label.set_wrap(true);
 	m_main_box.append(m_stats_label);
 	m_window.set_child(m_main_box);
 	m_app->add_window(m_window);
@@ -220,7 +265,7 @@ void Game::run_simulation(const std::stop_token stop_token)
 	{
 		while(!stop_token.stop_requested())
 		{
-			m_simulation.tick();
+			if(!m_paused.load(std::memory_order_relaxed)) m_simulation.tick();
 			next_tick += tick_duration;
 			const auto now = Clock::now();
 			if(now - next_tick > tick_duration * 4) next_tick = now + tick_duration;
@@ -235,6 +280,145 @@ void Game::run_simulation(const std::stop_token stop_token)
 	{
 		std::cerr << "Simulation thread stopped after an unknown error.\n";
 	}
+}
+
+void Game::add_section_heading(const Glib::ustring& text)
+{
+	auto* label = Gtk::make_managed<Gtk::Label>(text);
+	label->set_xalign(0.0f);
+	label->add_css_class("title-4");
+	m_side_panel.append(*label);
+}
+
+void Game::add_switch_row(const Glib::ustring& text, Gtk::Switch& control)
+{
+	auto* row = Gtk::make_managed<Gtk::Box>(Gtk::Orientation::HORIZONTAL, 8);
+	auto* label = Gtk::make_managed<Gtk::Label>(text);
+	label->set_xalign(0.0f);
+	control.set_halign(Gtk::Align::END);
+	control.set_tooltip_text(text);
+	row->append(*label);
+	row->append(control);
+	m_side_panel.append(*row);
+}
+
+void Game::setup_experiment_panel()
+{
+	m_side_panel.set_orientation(Gtk::Orientation::VERTICAL);
+	m_side_panel.set_spacing(7);
+	m_side_panel.set_margin(12);
+	m_side_scroller.set_child(m_side_panel);
+	m_side_scroller.set_size_request(324, -1);
+	m_side_scroller.set_policy(Gtk::PolicyType::NEVER, Gtk::PolicyType::AUTOMATIC);
+	m_side_scroller.set_propagate_natural_width(false);
+	m_side_scroller.set_hexpand(false);
+	m_side_panel.set_valign(Gtk::Align::START);
+
+	add_section_heading("Experiment controls");
+	m_pause_button.set_label("Pause simulation");
+	m_pause_button.signal_clicked().connect([this]() {
+		const bool paused = !m_paused.load(std::memory_order_relaxed);
+		m_paused.store(paused, std::memory_order_relaxed);
+		m_pause_button.set_label(paused ? "Resume simulation" : "Pause simulation");
+	});
+	m_side_panel.append(m_pause_button);
+
+	m_energy_learning_switch.set_active(m_simulation.get_config().energy_reward_learning);
+	add_switch_row("Energy-outcome learning", m_energy_learning_switch);
+	m_energy_learning_switch.property_active().signal_changed().connect([this]() {
+		m_simulation.set_energy_reward_learning(m_energy_learning_switch.get_active());
+	});
+	m_thermoregulation_switch.set_active(m_simulation.get_config().feeder_group_max_energy_saving > 0.0f);
+	add_switch_row("Group thermoregulation", m_thermoregulation_switch);
+	m_thermoregulation_switch.property_active().signal_changed().connect([this]() {
+		m_simulation.set_feeder_group_energy_saving(m_thermoregulation_switch.get_active() ? 0.15f : 0.0f);
+	});
+
+	auto* toxic_label = Gtk::make_managed<Gtk::Label>("Toxic vegetation on new spawns (%)");
+	toxic_label->set_xalign(0.0f);
+	m_side_panel.append(*toxic_label);
+	const auto toxic_adjustment = Gtk::Adjustment::create(
+		m_simulation.get_config().toxic_vegetation_probability * 100.0, 0.0, 100.0, 1.0, 5.0);
+	m_toxic_probability_scale.set_adjustment(toxic_adjustment);
+	m_toxic_probability_scale.set_digits(0);
+	m_toxic_probability_scale.set_draw_value(true);
+	toxic_adjustment->signal_value_changed().connect([this, adjustment = toxic_adjustment.get()]() {
+		m_simulation.set_toxic_vegetation_probability(static_cast<float>(adjustment->get_value() / 100.0));
+	});
+	m_side_panel.append(m_toxic_probability_scale);
+
+	auto* lifetime_label = Gtk::make_managed<Gtk::Label>("Food lifetime (ticks, 0 = no decay)");
+	lifetime_label->set_xalign(0.0f);
+	m_side_panel.append(*lifetime_label);
+	const auto lifetime_adjustment = Gtk::Adjustment::create(
+		static_cast<double>(m_simulation.get_config().food_lifetime_ticks), 0.0, 5000.0, 100.0, 500.0);
+	m_food_lifetime_scale.set_adjustment(lifetime_adjustment);
+	m_food_lifetime_scale.set_digits(0);
+	m_food_lifetime_scale.set_draw_value(true);
+	lifetime_adjustment->signal_value_changed().connect([this, adjustment = lifetime_adjustment.get()]() {
+		m_simulation.set_food_lifetime_ticks(static_cast<std::size_t>(std::llround(adjustment->get_value())));
+	});
+	m_side_panel.append(m_food_lifetime_scale);
+
+	auto* control_note = Gtk::make_managed<Gtk::Label>(
+		"Changes apply on the next tick. Existing food ages and learned policies are preserved.");
+	control_note->set_xalign(0.0f);
+	control_note->set_wrap(true);
+	control_note->add_css_class("dim-label");
+	m_side_panel.append(*control_note);
+	m_side_panel.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
+
+	add_section_heading("Live measurements");
+	for(Gtk::Label* label : {&m_cohesion_label, &m_food_outcomes_label, &m_survival_label, &m_learning_label})
+	{
+		label->set_xalign(0.0f);
+		label->set_wrap(true);
+		label->set_selectable(true);
+		m_side_panel.append(*label);
+	}
+	auto* evidence_note = Gtk::make_managed<Gtk::Label>(
+		"These are observations, not an A/B result. Use tools/ab_experiment.py for matched-seed comparisons.");
+	evidence_note->set_xalign(0.0f);
+	evidence_note->set_wrap(true);
+	evidence_note->add_css_class("dim-label");
+	m_side_panel.append(*evidence_note);
+}
+
+void Game::update_experiment_metrics(const EcologyStats& stats)
+{
+	m_cohesion_label.set_text(
+		"Cohesion\nMean nearest feeder: "
+		+ (stats.feeders > 1 ? fixed_number(stats.mean_feeder_nearest_distance) + " units" : "—")
+		+ "\nGrouped (<" + fixed_number(stats.feeder_group_radius) + " units): "
+		+ std::to_string(stats.grouped_feeders) + "/" + std::to_string(stats.feeders)
+		+ " (" + fixed_number(stats.grouped_feeder_fraction * 100.0) + "%)");
+
+	const std::size_t toxic_eaten = stats.total_toxic_vegetables_eaten;
+	const std::size_t beneficial_eaten = stats.total_vegetables_eaten - toxic_eaten;
+	const double toxic_share = stats.total_vegetables_eaten > 0
+		? 100.0 * static_cast<double>(toxic_eaten) / static_cast<double>(stats.total_vegetables_eaten) : 0.0;
+	m_food_outcomes_label.set_text(
+		"Food outcomes\nBeneficial eaten: " + std::to_string(beneficial_eaten)
+		+ " | Toxic eaten: " + std::to_string(toxic_eaten)
+		+ " (" + fixed_number(toxic_share) + "%)\nFood spoiled: " + std::to_string(stats.total_food_decayed)
+		+ "\nPredation hits: " + std::to_string(stats.total_predation_events)
+		+ " | Meat eaten: " + std::to_string(stats.total_meat_eaten)
+		+ "\nPredator turn: " + fixed_number(stats.mean_predator_turn_angle * 180.0 / 3.14159265358979323846)
+		+ " deg/tick");
+
+	m_survival_label.set_text(
+		"Survival\nMean age: " + fixed_number(stats.mean_age) + " ticks"
+		+ " | Mean energy: " + fixed_number(stats.mean_energy)
+		+ "\nBirths: " + std::to_string(stats.total_births)
+		+ " | Deaths: " + std::to_string(stats.total_deaths));
+
+	m_learning_label.set_text(
+		"Learning and states\nAutonomy: " + fixed_number(stats.mean_autonomy * 100.0) + "%"
+		+ " | Reward: " + fixed_number(stats.mean_energy_reward, 3)
+		+ "\nRest " + std::to_string(stats.state_counts[4])
+		+ " | Graze " + std::to_string(stats.state_counts[5])
+		+ " | Explore " + std::to_string(stats.state_counts[6])
+		+ " | Investigate " + std::to_string(stats.state_counts[7]));
 }
 
 void Game::setup_world_bounds()
@@ -273,9 +457,9 @@ void Game::fallback_to_opengl(const std::string_view reason)
 	m_wayland_subsurface.shutdown();
 	m_use_vulkan = false;
 	m_vulkan_ready = false;
-	m_main_box.remove(m_vulkan_placeholder);
+	m_content_box.remove(m_vulkan_placeholder);
 	m_graph.set_expand(true);
-	m_main_box.prepend(m_graph);
+	m_content_box.prepend(m_graph);
 	m_graph.set_grid_data(m_grid_data);
 	m_graph.set_render_snapshot(m_simulation.render_snapshot());
 	m_window.set_title("GameOfLifeNN - OpenGL");
@@ -408,16 +592,19 @@ bool Game::on_timer_tick()
 		m_graph.set_render_snapshot(snapshot);
 
 	const EcologyStats& stats = snapshot->stats;
+	update_experiment_metrics(stats);
 	m_stats_label.set_text(
 		"Tick " + std::to_string(stats.tick) +
 		" | Feeders " + std::to_string(stats.feeders) +
 		" | Predators " + std::to_string(stats.predators) +
 		" | Vegetation " + std::to_string(stats.vegetables) +
+		" (Toxic " + std::to_string(stats.toxic_vegetables) + ")" +
 		" | Meat " + std::to_string(stats.meat) +
 		" | Births " + std::to_string(stats.total_births) +
 		" | Deaths " + std::to_string(stats.total_deaths) +
 		" | Workers " + std::to_string(snapshot->worker_count) +
 		" | Autonomy " + std::to_string(static_cast<int>(stats.mean_autonomy * 100.0)) + "%" +
+		" | Reward " + std::to_string(stats.mean_energy_reward).substr(0, 5) +
 		" | Rest " + std::to_string(stats.state_counts[4]) +
 		" Graze " + std::to_string(stats.state_counts[5]) +
 		" Explore " + std::to_string(stats.state_counts[6]) +

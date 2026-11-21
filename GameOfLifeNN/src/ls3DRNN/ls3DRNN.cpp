@@ -184,6 +184,24 @@ public:
 			backward_layer(layer);
 	}
 
+	void policy_backward(const vector<float>& sampled_action, const float translation_stddev,
+		const float rotation_stddev, const float advantage) const
+	{
+		// Existing optimizer_step performs gradient descent. For a Gaussian
+		// policy, descending by -advantage * (action - mean) / variance
+		// therefore ascends advantage * log(policy_probability).
+		m_delta_a.resize(sampled_action.size());
+		for(size_t i = 0; i < sampled_action.size(); ++i)
+		{
+			const float stddev = i < 3 ? translation_stddev : rotation_stddev;
+			const float standardized_residual = std::clamp(
+				(sampled_action[i] - m_layer_inputs.back()[i]) / stddev, -5.0f, 5.0f);
+			m_delta_a[i] = -advantage * standardized_residual / stddev;
+		}
+		for(int layer = static_cast<int>(m_weights.size()) - 1; layer >= 0; --layer)
+			backward_layer(layer);
+	}
+
 	void optimizer_step(float learning_rate, size_t batch_size)
 	{
 		if (batch_size == 0) return;
@@ -295,6 +313,25 @@ const glm::mat4& ls3DRNN::process_step(const vector<float>& command, float max_s
 	return m_hidden_state;
 }
 
+const glm::mat4& ls3DRNN::process_policy_step(const vector<float>& command, const float max_speed,
+	const float translation_stddev, const float rotation_stddev, std::mt19937& rng,
+	vector<float>& sampled_action)
+{
+	if(!(translation_stddev > 0.0f) || !std::isfinite(translation_stddev)
+		|| !(rotation_stddev > 0.0f) || !std::isfinite(rotation_stddev))
+		throw std::invalid_argument("ls3DRNN::process_policy_step: invalid exploration stddev");
+	prepare_mlp_input(command, m_mlp_input);
+	const vector<float>& mean_action = m_cell->forward(m_mlp_input);
+	sampled_action.resize(mean_action.size());
+	std::normal_distribution<float> translation_noise(0.0f, translation_stddev);
+	std::normal_distribution<float> rotation_noise(0.0f, rotation_stddev);
+	for(size_t i = 0; i < mean_action.size(); ++i)
+		sampled_action[i] = mean_action[i] + (i < 3 ? translation_noise(rng) : rotation_noise(rng));
+	const glm::mat4 delta_transform = create_transform_from_params(sampled_action, max_speed);
+	m_hidden_state = m_hidden_state * delta_transform;
+	return m_hidden_state;
+}
+
 vector<float> ls3DRNN::get_prediction(const vector<float>& command) const
 {
 	prepare_mlp_input(command, m_mlp_input);
@@ -306,6 +343,19 @@ void ls3DRNN::train_step(const vector<float>& command, const vector<float>& targ
 	prepare_mlp_input(command, m_mlp_input);
 	m_cell->forward(m_mlp_input);
 	m_cell->backward(target_params, rotation_weight);
+}
+
+void ls3DRNN::policy_gradient_step(const vector<float>& command, const vector<float>& sampled_action,
+	const float translation_stddev, const float rotation_stddev, const float advantage)
+{
+	if(sampled_action.size() != MLP_OUTPUT_DIM)
+		throw std::invalid_argument("ls3DRNN::policy_gradient_step: action dimension mismatch");
+	if(!(translation_stddev > 0.0f) || !std::isfinite(translation_stddev)
+		|| !(rotation_stddev > 0.0f) || !std::isfinite(rotation_stddev))
+		throw std::invalid_argument("ls3DRNN::policy_gradient_step: invalid exploration stddev");
+	prepare_mlp_input(command, m_mlp_input);
+	m_cell->forward(m_mlp_input);
+	m_cell->policy_backward(sampled_action, translation_stddev, rotation_stddev, advantage);
 }
 
 void ls3DRNN::train_batch(std::span<ls3DRNN* const> brains,
@@ -356,7 +406,7 @@ const glm::mat4& ls3DRNN::get_state() const
 	return m_hidden_state;
 }
 
-glm::mat4 ls3DRNN::create_transform_from_params(const vector<float>& params, float max_speed) const
+glm::mat4 ls3DRNN::create_transform_from_params(const vector<float>& params, const float max_speed) const
 {
 	// params[0, 1, 2] are for translation
 	glm::vec3 translation(params[0], params[1], params[2]);
@@ -376,7 +426,8 @@ glm::mat4 ls3DRNN::create_transform_from_params(const vector<float>& params, flo
 	// Create a quaternion from the MLP's output.
 	// IMPORTANT: The MLP output is unconstrained, so we must normalize it
 	// to ensure it represents a valid, pure rotation.
-	glm::quat rotation_quat = glm::normalize(glm::quat(params[6], params[3], params[4], params[5])); // (w, x, y, z) constructor
+	const float rotation_w = params[6] + 1.0f;
+	glm::quat rotation_quat = glm::normalize(glm::quat(rotation_w, params[3], params[4], params[5])); // (w, x, y, z) constructor
 
 	// Create a translation matrix
 	glm::mat4 translation_matrix = glm::translate(glm::mat4(1.0f), translation);

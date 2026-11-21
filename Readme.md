@@ -1,5 +1,8 @@
 # golnn v0.9.0
 
+> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
+
+
 This project is an Artificial Life (A-Life) simulation built in C++23 and OpenGL. It features a 3D world where autonomous agents, controlled by evolving Recurrent Neural Networks (RNNs), compete for resources, reproduce, and adapt over generations. The goal is to observe emergent complex behaviors, such as flocking, pursuit-evasion, and population dynamics, from a set of simple rules and the process of natural selection.
 
 The application uses `gtkmm-4.0` for the windowing and UI components, and a custom OpenGL widget for rendering the 3D scene.
@@ -13,6 +16,11 @@ The application uses `gtkmm-4.0` for the windowing and UI components, and a cust
     *   `lsRNN`: A standard RNN that learns to select among `IDLE`, `ROAM`, `HUNT`, `FLEE`, `REST`, `GRAZE`, `EXPLORE`, and `INVESTIGATE`.
 *   **Propagating Food Patches:** Vegetation spreads locally from existing plants while new patches continue to appear elsewhere, creating feeding hotspots without scripting agent behavior. Cluster probability and radius are configurable; meat remains at death locations.
 *   **Teacher-to-Autonomous Behavior:** Agents begin with teacher guidance, then gradually choose their own states with bounded exploration. Teacher gradients fade, and offspring inherit mutated state policies and autonomy rather than starting with random state brains. Mean autonomy and new-state counts appear in the UI and CSV telemetry.
+*   **Generic Energy-Outcome Learning:** Autonomous state choices and sampled predator movement actions receive one-step REINFORCE updates from the following normalized energy delta, with a running baseline. The reward contains no food-type or social labels. Predators have no pursuit/meat movement teacher or prey-dependent teacher state; feeders retain their generic vegetation/fleeing teacher. Both agent types use identity-anchored small rotations and translation magnitude as throttle, with a low flat energy charge for actual displacement so resting is cheaper throughout life. Both predators and feeders sense hunger in movement and state inputs; eating beyond healthy reserve wastes surplus and costs energy, so overeating can be discouraged through the same generic energy outcome.
+*   **Beneficial and Toxic Vegetation:** Ordinary plant spawns are toxic 25% of the time by default. Beneficial plants add 50 energy and toxic plants remove 25, so toxic food can kill. Green/red coloring is for human observers only: both types occupy the same food grid and produce identical agent perception and teacher targets.
+*   **Emergent Thermoregulation Incentive:** Nearby feeders reduce one another's metabolic loss by a distance-weighted amount, capped at 15% across six full-warmth neighbours. There is no friend-count reward or neighbour-following movement target; grouping is physically advantageous but not scripted or guaranteed.
+*   **Food Spoilage:** Every food item has a deterministic age and spoils after 1,800 ticks by default. A lifetime of zero disables decay; changing the lifetime preserves existing food ages.
+*   **Live Experiment Panel:** A compact, dark right-side panel can pause the simulation and change energy-outcome learning, thermoregulation, new-spawn toxicity, and food lifetime without resetting learned policies. It reports cohesion, food outcomes, survival, autonomy, and state occupancy.
 *   **Standardized Brain Tiers:** Small, medium, and large dual-brain architectures support mixed populations, inheritance, and exact scalar/batched execution. Press **1/2/3** to choose the brain size for newly spawned agents.
 *   **Parallel Simulation:** A persistent CPU thread pool updates agents against an immutable start-of-tick world snapshot, with deterministic serial/parallel replay.
 *   **Vulkan + OpenGL Rendering:** Native Vulkan/Wayland is the default, with depth-tested world-cube edges, food, and interpolated instanced-agent pipelines. OpenGL remains available as an automatic or explicit fallback. Both consume the same immutable float snapshots.
@@ -20,13 +28,31 @@ The application uses `gtkmm-4.0` for the windowing and UI components, and a cust
 *   **Adaptive Ecology:** Bounded vegetation regrowth responds to feeder population and consumption, with an emergency food floor and optional CSV telemetry. Live population and food statistics are shown in the GUI.
 *   **Diverse Agent Types & Ecosystem:**
     *   **Feeders:** Blue agents that seek out plant-based food and flee from predators.
-    *   **Predators:** Yellow agents that hunt Feeders. If no Feeders are available, they will prey on each other.
+    *   **Predators:** Yellow agents that can consume feeder/predator prey and meat. Their existing senses supply prey/meat direction and distance, but pursuit must be learned from energy outcomes rather than copied from a steering teacher.
 *   **Rich Versioned Senses:** A consolidated sensor pass supplies wide-field vision, omnidirectional scent/hearing, motion and heading, teacher-goal alignment, energy trends, food density, and boundary/threat proximity. The state brain receives a compact normalized subset.
 *   **Complex Sensory Inputs:** Agents perceive their environment through a variety of sensors, providing input to their brains:
     *   Direction and distance to food/prey/threats.
     *   A boundary avoidance vector to prevent getting stuck on walls.
     *   Local agent density (friendly vs. hostile) to enable social behaviors.
-*   **Teacher-Forced Learning:** Newly spawned agents are initially guided by a "teacher" algorithm that demonstrates correct behavior (e.g., move towards food when hungry). This kickstarts the learning process, which is then refined by evolution.
+*   **Teacher-Forced Learning:** Feeder movement and initial high-level states are guided by generic teacher algorithms (e.g., move towards vegetation when hungry). They cannot distinguish beneficial from toxic vegetation. Predator pursuit is deliberately **not** teacher-forced; predator movement uses a stochastic continuous policy trained by energy outcomes and inherited mutation.
+
+## Learning Model and Limits
+
+The generic reward is `clamp((energy_now - energy_before) / 50, -1, 1)` minus a slow running baseline. It includes metabolism, food, predation, reproduction, and the neighbourhood metabolic effect; no rule tells an agent that red food is bad or that staying with friends is good. Only credited policy actions receive updates. `energy_reward_learning = false` disables state and predator-movement policy gradients and restores argmax state selection, while reward telemetry remains available. Predator action sampling stays enabled in the no-learning control so baseline and combined runs explore under the same mechanics.
+
+This is deliberately a small **one-step policy learner**, not a claim of complete multi-step reinforcement learning. Predator movement is a seven-output continuous Gaussian policy (three translation and four quaternion values) with separate 0.1 translation and 0.02 rotation exploration standard deviations and clamped residual gradients. All movement quaternions are residuals anchored to identity, so zero rotation output preserves heading instead of normalizing into an arbitrary direction; feeder teacher targets subtract one from target quaternion w to use the same representation. Translation magnitude is the throttle for both types: each pays a flat 0.02 energy per world unit actually travelled after boundary clamping, with no free-start period. Both have 0.02/tick basal metabolism. Predation transfers 5 energy from prey to predator, while meat and vegetation provide 50. Both types sense `hunger = clamp(1 - energy / healthy_reserve, 0, 1)`. Healthy reserve is 1.5 times reproduction energy; surplus above it is discarded and costs 25% of the excess. This is shared physiology and perception, not a feeding controller or attack timer. The previous action is credited on the next tick while its exact command and transform are retained for replay. Delayed credit assignment is limited. Feeder movement still has a generic food/fleeing teacher, but predators have no pursuit/meat target, no prey-dependent HUNT teacher, and zero teacher-goal channels. Their natural senses remain intact. A viable population is not evidence that food avoidance, hunting, or flocking has been learned. The closest supporting research result is [“Predator-prey survival pressure is sufficient to evolve swarming behaviors”](https://arxiv.org/abs/2308.12624), which found swarming under survival outcomes without a flocking reward; it motivates this design but does not establish the same result here.
+
+Use `tools/ab_experiment.py` for matched-seed comparisons with energy learning and thermoregulation independently disabled. It reports toxic-versus-beneficial consumption, nearest-neighbour distance/cohesion, survival, population, spoilage, predation events, and meat consumption; raw per-run CSV output is optional. Live state occupancy is shown in the experiment panel and benchmark output. Discounted multi-step returns or an actor-critic baseline should be considered only if one-step learning cannot produce measurable improvement.
+
+An initial short-horizon 20-seed, 3,000-tick comparison (80 runs) **under the previous pursuit-teacher model** found no clear learned grouping or toxic-food avoidance. Because the autonomy handover ends at tick 2,300, this covers only 700 ticks at full autonomy and cannot rule out longer-horizon learning. Combined versus baseline differed by -0.146 units in nearest-feeder distance, -0.57 percentage points in grouped feeders, and +1.34 points in toxic consumption; exploratory paired 95% confidence intervals included zero. Treat these as inconclusive historical measurements, not evidence about the new predator-policy mechanics. The fresh 15,000-tick baseline/combined matrix is recorded separately under `experiments/predator-policy/`.
+
+The new predator-policy matrix completed 120 runs (15,000 ticks, 20 matched seeds per
+baseline/combined variant, across small/medium/large tiers). **Every run ended extinct.**
+Early predation and meat consumption occurred, and an integrated test proves that actual
+predation produces the expected movement-policy gradient, but no tier showed sustained
+learned hunting. Raw results and analysis are under `experiments/predator-policy/`. That result should not be described as successful predator learning. A separate identity-anchored rotation + flat propulsion-cost follow-up also ended extinct in all 40 small-tier runs, despite reducing measured turning to 5.07°/tick baseline and 7.43°/tick learning-only. Post-hoc food-value, food-floor, flee-radius, reproduction, and attack-cooldown pilots were rejected as outcome-driven tuning and removed from the evidence set. The frozen shared-hunger experiment completed 40 runs; all ended extinct. Food-outcome paired intervals included zero, so it is not evidence of learned survival or feeding. See `experiments/predator-policy/analysis-hunger-15000.md`.
+
+Relevant `SimulationConfig` controls include `food_lifetime_ticks`, `toxic_vegetation_probability`, `toxic_vegetation_energy_penalty`, `vegetation_energy_gain`, `energy_reward_learning`, `energy_reward_learning_rate`, `movement_policy_translation_stddev`, `movement_policy_rotation_stddev`, `movement_energy_cost_per_unit`, `energy_reward_normalization`, `energy_reward_baseline_decay`, `feeder_group_energy_radius`, `feeder_group_max_energy_saving`, and `feeder_group_energy_neighbor_cap`. CSV telemetry includes toxic food counts/consumption, predation events, meat consumption, mean energy reward/advantage, and lifetime mean predator turn angle. The GUI and A/B output report predator turn in degrees per tick.
 
 ## Technology Stack
 
@@ -68,6 +94,24 @@ sudo apt-get install build-essential cmake pkg-config libgtkmm-4.0-dev libglew-d
 ./build/golnn_bench 3000 300 200 100 --fixed-food --telemetry fixed.csv
 ./build/golnn_bench 3000 300 200 100 --telemetry adaptive.csv
 ```
+
+Run a matched-seed experiment (baseline, learning only, thermoregulation only, and combined):
+
+```bash
+python3 tools/ab_experiment.py --ticks 3000 --agents 300 --food 200 \
+    --workers 12 --seeds 20 --output /tmp/golnn-ab-results.csv
+
+# Requested predator-policy comparison only; each run flushes and can resume
+python3 tools/ab_experiment.py --ticks 15000 --seeds 20 --workers 12 \
+    --brain-tier small --variants baseline,combined \
+    --output experiments/predator-policy/small-baseline-combined-15000.csv
+```
+
+All variants use seeds 42 through 61 by default in this example. Means and sample standard
+deviations are printed; the CSV retains each individual run for further analysis. Output
+directories are created automatically, every completed run is flushed immediately, and
+rerunning the same command skips saved variant/seed pairs. These end-of-run measurements
+are experiment evidence, not proof of emergent behavior.
 
 `--workers 1` selects the serial fallback; omitting it uses hardware concurrency.
 Repeated samples print median timings and verify identical world checksums.
@@ -119,6 +163,7 @@ Shader sources and generated SPIR-V are included. Only developers editing shader
 *   **`R`**: Spawn 100 new food items into the world.
 *   **`1`, `2`, `3`**: Select small, medium, or large brains for subsequently spawned agents. Existing agents and their offspring retain their own tier.
 *   **`Esc`**: Close the application.
+*   **Experiment panel:** Pause/resume the simulation; toggle energy-outcome learning and group thermoregulation; adjust toxic-spawn probability and food lifetime. Changes take effect on the next tick. The panel scrolls vertically, and the window has a minimum size to keep the 3D scene usable.
 
 ## Project Structure
 

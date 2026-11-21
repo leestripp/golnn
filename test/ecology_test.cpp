@@ -14,6 +14,7 @@ TEST_CASE(adaptive_regrowth_provides_bounded_emergency_vegetation)
 	config.predator_spawn_probability = 0.0f;
 	config.max_food = 20;
 	config.emergency_food_spawn = 3;
+	config.toxic_vegetation_probability = 1.0f;
 	Simulation sim(12, 0, 100.0f, config);
 	CHECK(sim.m_food.empty());
 	sim.tick();
@@ -22,6 +23,7 @@ TEST_CASE(adaptive_regrowth_provides_bounded_emergency_vegetation)
 	CHECK(stats.predators == 0);
 	CHECK(stats.vegetables > 0);
 	CHECK(stats.vegetables <= 20);
+	CHECK(stats.toxic_vegetables == 0);
 }
 
 TEST_CASE(fixed_regrowth_mode_remains_available)
@@ -53,7 +55,7 @@ TEST_CASE(csv_telemetry_contains_ecology_rows)
 	}
 	std::ifstream input(path);
 	const std::string contents((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-	CHECK(contents.find("tick,feeders,predators,vegetables,meat") == 0);
+	CHECK(contents.find("tick,feeders,predators,vegetables,toxic_vegetables,meat") == 0);
 	CHECK(contents.find("\n1,") != std::string::npos);
 	CHECK(contents.find("\n2,") != std::string::npos);
 	std::filesystem::remove(path);
@@ -64,6 +66,7 @@ TEST_CASE(vegetation_spread_forms_local_patches)
 	SimulationConfig config;
 	config.worker_count = 1;
 	config.max_food = 100;
+	config.toxic_vegetation_probability = 0.0f;
 	config.vegetation_cluster_probability = 1.0f;
 	config.vegetation_cluster_radius = 5.0f;
 	Simulation sim(0, 0, 100.0f, config);
@@ -84,6 +87,275 @@ TEST_CASE(vegetation_spread_forms_local_patches)
 			|| glm::distance(sim.m_food[i].position, glm::vec3(10.0f, -5.0f, 2.0f)) > 0.1f;
 	}
 	CHECK(found_spread);
+}
+
+
+TEST_CASE(vegetation_spawn_probability_controls_toxic_food)
+{
+	SimulationConfig toxic_config;
+	toxic_config.seed = 91;
+	toxic_config.worker_count = 1;
+	toxic_config.toxic_vegetation_probability = 1.0f;
+	Simulation toxic_sim(0, 20, 100.0f, toxic_config);
+	const EcologyStats toxic_stats = toxic_sim.ecology_stats();
+	CHECK(toxic_stats.vegetables == 20);
+	CHECK(toxic_stats.toxic_vegetables == 20);
+
+	SimulationConfig safe_config = toxic_config;
+	safe_config.toxic_vegetation_probability = 0.0f;
+	Simulation safe_sim(0, 20, 100.0f, safe_config);
+	const EcologyStats safe_stats = safe_sim.ecology_stats();
+	CHECK(safe_stats.vegetables == 20);
+	CHECK(safe_stats.toxic_vegetables == 0);
+}
+
+TEST_CASE(vegetation_energy_outcomes_become_generic_rewards)
+{
+	for(const FoodType type : {FoodType::VEGETABLE, FoodType::TOXIC_VEGETABLE})
+	{
+		SimulationConfig config;
+		config.seed = 92;
+		config.worker_count = 1;
+		config.predator_spawn_probability = 0.0f;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		config.food_spawn_amount = 0;
+		Simulation sim(1, 0, 100.0f, config);
+		sim.m_agents.front().m_energy = 40.0f;
+		const glm::vec3 agent_pos = sim.m_agents.front().m_transform[3];
+		sim.m_food.push_back({type, agent_pos});
+		const float energy_before = sim.m_agents.front().m_energy;
+
+		sim.tick();
+
+		CHECK(sim.m_agents.size() == 1);
+		if(sim.m_agents.size() != 1) continue;
+		const float energy_delta = sim.m_agents.front().m_energy - energy_before;
+		const EcologyStats stats = sim.ecology_stats();
+		CHECK(stats.total_vegetables_eaten == 1);
+		if(type == FoodType::VEGETABLE)
+		{
+			CHECK(energy_delta > 45.0f);
+			CHECK(stats.total_toxic_vegetables_eaten == 0);
+		}
+		else
+		{
+			CHECK(energy_delta < -20.0f);
+			CHECK(stats.total_toxic_vegetables_eaten == 1);
+		}
+
+		// The food interaction happened after the last perception/update phase.
+		// On the following tick its energy delta becomes the generic policy reward.
+		sim.tick();
+		CHECK(sim.m_agents.size() == 1);
+		if(sim.m_agents.empty()) continue;
+		if(type == FoodType::VEGETABLE) CHECK(sim.m_agents.front().m_last_energy_reward > 0.9f);
+		else CHECK(sim.m_agents.front().m_last_energy_reward < -0.45f);
+	}
+}
+
+TEST_CASE(safe_and_toxic_vegetation_are_sensorially_identical)
+{
+	SimulationConfig config;
+	config.seed = 93;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 0.0f;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	config.food_spawn_amount = 0;
+	Simulation safe(1, 0, 100.0f, config);
+	Simulation toxic(1, 0, 100.0f, config);
+	const glm::vec3 food_pos = glm::vec3(safe.m_agents.front().m_transform[3])
+		+ glm::vec3(5.0f, 0.0f, 0.0f);
+	safe.m_food.push_back({FoodType::VEGETABLE, food_pos});
+	toxic.m_food.push_back({FoodType::TOXIC_VEGETABLE, food_pos});
+	safe.rebuild_spatial_grids();
+	toxic.rebuild_spatial_grids();
+
+	safe.m_agents.front().update(safe);
+	toxic.m_agents.front().update(toxic);
+
+	CHECK(safe.m_agents.front().m_perception == toxic.m_agents.front().m_perception);
+	CHECK(safe.m_agents.front().movement_target() == toxic.m_agents.front().movement_target());
+}
+
+TEST_CASE(toxic_vegetation_can_kill_through_generic_energy_loss)
+{
+	SimulationConfig config;
+	config.seed = 95;
+	config.worker_count = 1;
+	config.movement_energy_cost_per_unit = 0.0f;
+	config.predator_spawn_probability = 0.0f;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	config.food_spawn_amount = 0;
+	Simulation sim(1, 0, 100.0f, config);
+	sim.m_agents.front().m_energy = 10.0f;
+	sim.m_food.push_back({FoodType::TOXIC_VEGETABLE, sim.m_agents.front().m_transform[3]});
+
+	sim.tick();
+
+	CHECK(sim.m_agents.empty());
+	CHECK(sim.ecology_stats().total_toxic_vegetables_eaten == 1);
+}
+
+TEST_CASE(predation_and_meat_consumption_are_counted_as_energy_food_outcomes)
+{
+	SimulationConfig config;
+	config.seed = 95;
+	config.worker_count = 1;
+	config.movement_energy_cost_per_unit = 0.0f;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	config.food_spawn_amount = 0;
+	config.food_lifetime_ticks = 0;
+	const auto make_agent = [](const Agent::AgentType type) {
+		ls3DRNN brain(Agent::PERCEPTION_VECTOR_SIZE, {4}, 123);
+		return Agent(brain, glm::mat4(1.0f), type, 0.05f, 50.0f, 4, 42, BrainTier::CUSTOM);
+	};
+
+	Simulation predation(0, 0, 100.0f, config);
+	predation.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR));
+	predation.m_agents.push_back(make_agent(Agent::AgentType::FEEDER));
+	predation.tick();
+	CHECK(predation.ecology_stats().total_predation_events == 1);
+	CHECK(predation.ecology_stats().total_meat_eaten == 0);
+	CHECK_NEAR(predation.m_agents[0].m_energy, 54.98f, 1e-4f);
+	CHECK_NEAR(predation.m_agents[1].m_energy, 44.98f, 1e-4f);
+
+	Simulation meat(0, 0, 100.0f, config);
+	meat.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR));
+	meat.m_food.push_back({FoodType::MEAT, glm::vec3(0.0f)});
+	meat.tick();
+	CHECK(meat.ecology_stats().total_predation_events == 0);
+	CHECK(meat.ecology_stats().total_meat_eaten == 1);
+	CHECK(meat.m_food.empty());
+	CHECK_NEAR(meat.m_agents[0].m_energy, 99.98f, 1e-4f);
+}
+
+TEST_CASE(actual_predation_rewards_the_previous_predator_movement_policy)
+{
+	for(const bool learning_enabled : {false, true})
+	{
+		SimulationConfig config;
+		config.seed = 97;
+		config.worker_count = 1;
+		config.movement_energy_cost_per_unit = 0.0f;
+		config.energy_reward_learning = learning_enabled;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		config.food_spawn_amount = 0;
+		config.food_lifetime_ticks = 0;
+		const auto make_agent = [](const Agent::AgentType type) {
+			ls3DRNN brain(Agent::PERCEPTION_VECTOR_SIZE, {4}, 123);
+			return Agent(brain, glm::mat4(1.0f), type, 0.05f, 50.0f, 4, 42, BrainTier::CUSTOM);
+		};
+		Simulation sim(0, 0, 100.0f, config);
+		sim.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR));
+		sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER));
+		sim.tick();
+		CHECK(sim.ecology_stats().total_predation_events == 1);
+		CHECK(sim.ecology_stats().mean_predator_turn_angle > 0.0f);
+		CHECK(sim.ecology_stats().mean_predator_turn_angle < 45.0f * 3.14159265358979323846f / 180.0f);
+		Agent& predator = sim.m_agents[0];
+		const auto before_reward = predator.m_brain.checksum();
+		CHECK(predator.prepare_update(sim));
+		// Previous post-metabolism energy was 49.98. Predation added 5, then
+		// this tick removed another 0.02, producing a +4.98 outcome.
+		CHECK_NEAR(predator.m_last_energy_reward, 4.98f / 50.0f, 1e-5f);
+		CHECK(predator.m_last_energy_advantage > 0.0f);
+		if(learning_enabled)
+			CHECK(predator.m_brain.checksum() != before_reward);
+		else
+			CHECK(predator.m_brain.checksum() == before_reward);
+	}
+}
+
+TEST_CASE(food_lifetime_expires_every_food_type_and_zero_disables_decay)
+{
+	SimulationConfig config;
+	config.seed = 96;
+	config.worker_count = 1;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	config.food_spawn_amount = 0;
+	config.food_lifetime_ticks = 2;
+	Simulation sim(0, 0, 100.0f, config);
+	sim.m_food.push_back({FoodType::VEGETABLE, glm::vec3(0.0f)});
+	sim.m_food.push_back({FoodType::TOXIC_VEGETABLE, glm::vec3(1.0f)});
+	sim.m_food.push_back({FoodType::MEAT, glm::vec3(2.0f)});
+
+	sim.tick();
+	CHECK(sim.m_food.size() == 3);
+	for(const Food& food : sim.m_food) CHECK(food.age_ticks == 1);
+	sim.tick();
+	CHECK(sim.m_food.empty());
+	CHECK(sim.ecology_stats().total_food_decayed == 3);
+
+	config.food_lifetime_ticks = 0;
+	Simulation no_decay(0, 1, 100.0f, config);
+	for(int i = 0; i < 3; ++i) no_decay.tick();
+	CHECK(no_decay.m_food.size() == 1);
+	CHECK(no_decay.m_food.front().age_ticks == 3);
+	CHECK(no_decay.ecology_stats().total_food_decayed == 0);
+}
+
+TEST_CASE(runtime_experiment_controls_are_synchronized_and_bounded)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	Simulation sim(0, 0, 100.0f, config);
+	sim.set_energy_reward_learning(false);
+	sim.set_toxic_vegetation_probability(2.0f);
+	sim.set_feeder_group_energy_saving(2.0f);
+	sim.set_food_lifetime_ticks(42);
+	CHECK(!sim.get_config().energy_reward_learning);
+	CHECK_NEAR(sim.get_config().toxic_vegetation_probability, 1.0f, 1e-6f);
+	CHECK_NEAR(sim.get_config().feeder_group_max_energy_saving, 1.0f, 1e-6f);
+	CHECK(sim.get_config().food_lifetime_ticks == 42);
+	sim.set_toxic_vegetation_probability(-1.0f);
+	sim.set_feeder_group_energy_saving(-1.0f);
+	CHECK_NEAR(sim.get_config().toxic_vegetation_probability, 0.0f, 1e-6f);
+	CHECK_NEAR(sim.get_config().feeder_group_max_energy_saving, 0.0f, 1e-6f);
+}
+
+TEST_CASE(shared_propulsion_charges_actual_displacement_for_both_agent_types)
+{
+	SimulationConfig free_config;
+	free_config.seed = 42;
+	free_config.food_spawn_interval_ticks = 0;
+	free_config.predator_spawn_probability = 1.0f;
+	free_config.energy_reward_learning = false;
+	free_config.movement_energy_cost_per_unit = 0.0f;
+	free_config.worker_count = 1;
+	SimulationConfig costly_config = free_config;
+	costly_config.movement_energy_cost_per_unit = 1.0f;
+	Simulation free_sim(0, 0, 100.0f, free_config);
+	Simulation costly_sim(0, 0, 100.0f, costly_config);
+	const ls3DRNN predator_brain(3, {5}, 9);
+	free_sim.m_agents.emplace_back(predator_brain, glm::mat4(1.0f), Agent::AgentType::PREDATOR, 0.01f, 100.0f, 3, 7, BrainTier::CUSTOM);
+	costly_sim.m_agents.emplace_back(predator_brain, glm::mat4(1.0f), Agent::AgentType::PREDATOR, 0.01f, 100.0f, 3, 7, BrainTier::CUSTOM);
+	free_sim.tick();
+	costly_sim.tick();
+	const Agent& free_predator = free_sim.m_agents[0];
+	const Agent& costly_predator = costly_sim.m_agents[0];
+	const float distance = glm::distance(glm::vec3(free_predator.m_transform[3]), glm::vec3(0.0f));
+	CHECK(distance > 0.0f);
+	CHECK(glm::distance(glm::vec3(free_predator.m_transform[3]),
+		glm::vec3(costly_predator.m_transform[3])) < 1e-6f);
+	CHECK_NEAR(free_predator.m_energy - costly_predator.m_energy, distance, 1e-5f);
+
+	SimulationConfig feeder_free_config = free_config;
+	feeder_free_config.predator_spawn_probability = 0.0f;
+	SimulationConfig feeder_costly_config = feeder_free_config;
+	feeder_costly_config.movement_energy_cost_per_unit = 1.0f;
+	Simulation feeder_free(0, 0, 100.0f, feeder_free_config);
+	Simulation feeder_costly(0, 0, 100.0f, feeder_costly_config);
+	const ls3DRNN feeder_brain(3, {5}, 11);
+	feeder_free.m_agents.emplace_back(feeder_brain, glm::mat4(1.0f), Agent::AgentType::FEEDER, 0.01f, 100.0f, 3, 13, BrainTier::CUSTOM);
+	feeder_costly.m_agents.emplace_back(feeder_brain, glm::mat4(1.0f), Agent::AgentType::FEEDER, 0.01f, 100.0f, 3, 13, BrainTier::CUSTOM);
+	feeder_free.tick();
+	feeder_costly.tick();
+	const float feeder_distance = glm::length(glm::vec3(feeder_free.m_agents[0].m_transform[3]));
+	CHECK(feeder_distance > 0.0f);
+	CHECK(glm::distance(glm::vec3(feeder_free.m_agents[0].m_transform[3]),
+		glm::vec3(feeder_costly.m_agents[0].m_transform[3])) < 1e-6f);
+	CHECK_NEAR(feeder_free.m_agents[0].m_energy - feeder_costly.m_agents[0].m_energy,
+		feeder_distance, 1e-5f);
 }
 
 TEST_MAIN

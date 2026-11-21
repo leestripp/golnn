@@ -359,17 +359,50 @@ void lsRNN::backpropagate(
 	}
 }
 
-void lsRNN::train_step(const vector<float>& input, const vector<float>& expected_output)
+void lsRNN::train_step(const vector<float>& input, const vector<float>& expected_output,
+	const float gradient_scale)
 {
+	if(gradient_scale == 0.0f) return;
 	reset_state();
 	const vector<float>& predicted = forward_pass(input);
 
 	// Delegate to backpropagate() with reused length-1 sequence wrappers so
 	// the gradient math (including clipping) is identical to the batched
-	// path, without any per-call heap allocations.
+	// path, without any per-call heap allocations. A synthetic expected vector
+	// scales (predicted - expected) without requiring another gradient path.
 	m_seq_input[0] = input;
 	m_seq_output[0] = predicted;
-	m_seq_expected[0] = expected_output;
+	m_seq_expected[0].resize(output_dim);
+	for(size_t i = 0; i < output_dim; ++i)
+		m_seq_expected[0][i] = predicted[i]
+			- gradient_scale * (predicted[i] - expected_output[i]);
+	backpropagate(m_seq_input, m_seq_output, m_seq_expected);
+}
+
+void lsRNN::policy_gradient_step(const vector<float>& input, const size_t action,
+	const float advantage)
+{
+	if(m_task != Task::CLASSIFICATION)
+		throw invalid_argument("lsRNN::policy_gradient_step requires a classification network");
+	if(action >= output_dim) throw out_of_range("lsRNN::policy_gradient_step action");
+	if(!std::isfinite(advantage))
+		throw invalid_argument("lsRNN::policy_gradient_step advantage must be finite");
+	if(advantage == 0.0f) return;
+
+	reset_state();
+	const vector<float>& predicted = forward_pass(input);
+	m_seq_input[0] = input;
+	m_seq_output[0] = predicted;
+	m_seq_expected[0].resize(output_dim);
+	// backpropagate() subtracts this synthetic target from the probabilities.
+	// The result is advantage * (p - one_hot(action)), exactly the gradient of
+	// -advantage * log(p[action]) with respect to the pre-softmax outputs.
+	for(size_t i = 0; i < output_dim; ++i)
+	{
+		const float action_indicator = i == action ? 1.0f : 0.0f;
+		m_seq_expected[0][i] = predicted[i]
+			- advantage * (predicted[i] - action_indicator);
+	}
 	backpropagate(m_seq_input, m_seq_output, m_seq_expected);
 }
 

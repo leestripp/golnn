@@ -14,13 +14,26 @@ struct EcologyStats
 	std::size_t feeders = 0;
 	std::size_t predators = 0;
 	std::size_t vegetables = 0;
+	std::size_t toxic_vegetables = 0;
 	std::size_t meat = 0;
 	std::size_t total_births = 0;
 	std::size_t total_deaths = 0;
 	std::size_t total_vegetables_eaten = 0;
+	std::size_t total_toxic_vegetables_eaten = 0;
+	std::size_t total_food_decayed = 0;
+	std::size_t total_predation_events = 0;
+	std::size_t total_meat_eaten = 0;
 	double mean_energy = 0.0;
 	double mean_age = 0.0;
 	double mean_autonomy = 0.0;
+	double mean_energy_reward = 0.0;
+	double mean_energy_advantage = 0.0;
+	// Lifetime mean per-tick predator heading change, in radians.
+	double mean_predator_turn_angle = 0.0;
+	double mean_feeder_nearest_distance = 0.0;
+	double grouped_feeder_fraction = 0.0;
+	double feeder_group_radius = 0.0;
+	std::size_t grouped_feeders = 0;
 	std::array<std::size_t, 8> state_counts{};
 	std::array<std::size_t, BRAIN_TIER_COUNT> brain_tier_counts{};
 };

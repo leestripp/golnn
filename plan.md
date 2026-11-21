@@ -1,5 +1,8 @@
 # GameOfLifeNN Improvement Plan
 
+> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
+
+
 This roadmap builds on the completed simulation-core refactor. The priorities are:
 more agents at a smooth frame rate, a real persistent CPU thread pool, standardized
 brains that can be processed efficiently, richer senses and learning, a more stable
@@ -9,7 +12,66 @@ The CPU remains the simulation platform. Vulkan is for rendering first; GPU neur
 network inference/training is a separate, optional experiment only after the CPU work
 has established clean batching, measurements, and a genuine need for it.
 
-## Current Status (2026-10-26)
+## Research: why the agents are not learning yet (2026-11-21)
+
+This section records research only. It does **not** authorize another round of outcome-driven simulation tuning. The completed shared-hunger matrix (`experiments/predator-policy/small-hunger-15000.csv`) ended extinct in all 40 runs; changing rules until a preferred outcome appears would not answer the core learning question.
+
+### Current brain sizes
+
+`BrainCatalog.h` defines the following per-agent dual-brain architectures. The movement network receives 51 perception values plus its 16-value transform state and emits 3 translation + 4 quaternion outputs. It is a feed-forward MLP whose recurrent state is the transform, not a stack of hidden-to-hidden recurrent matrices. The state network is a conventional one-layer RNN with 19 inputs and 8 state outputs. Parameter totals below include weights and biases in both brains.
+
+| Tier | Movement hidden neurons | State hidden neurons | Total hidden neurons | Approx. trainable parameters |
+|---|---:|---:|---:|---:|
+| Small (used in the 20-seed hunger experiment) | 32 × 3 = 96 | 12 | **108** | **5,007** |
+| Medium | 48 × 4 = 192 | 24 | **216** | **11,919** |
+| Large | 64 × 5 = 320 | 32 | **352** | **23,375** |
+
+All three tiers failed to produce survival in their earlier controlled experiments. That does not prove a capacity limit, and it does not justify making the networks larger before examining the learning method.
+
+### Closest published predator–prey result
+
+Li, Li, and Zhao, [“Predator-prey survival pressure is sufficient to evolve swarming behaviors”](https://arxiv.org/abs/2308.12624) (2023), is closely aligned with our goal: prey receive −1 when caught, predators receive +1, and no flocking/neighbour reward is used. It reports flocking and swirling prey plus several predator tactics.
+
+Its implementation differs from ours in ways that directly affect learning:
+
+- **Network scale:** each actor and each critic is a feed-forward network with **3 hidden layers × 64 ReLU neurons**. The actor therefore has 192 hidden neurons, between our small and medium movement tiers, but it also has a separate critic. More neurons alone are not the obvious missing ingredient.
+- **Small training population, shared data:** only **3 predators and 10 prey** are instantiated during training. Conspecifics share one actor, one critic, and one replay buffer, so all individuals contribute experience to the same species policy. We instead give every individual its own pair of networks and do not pool policy-learning experience.
+- **Future-return credit assignment:** their critic learns with discount factor **0.95** and a target actor/critic. Our predator movement and autonomous state updates use only the **next tick's energy delta** with a running scalar baseline. A movement that approaches food but is eaten several ticks later has no direct multi-step return path in our learner.
+- **Decorrelated, large-sample updates:** their shared replay buffer holds **500,000** transitions and uses random batches of **256**. We accumulate 30 consecutive on-policy steps per individual, which are highly correlated and disappear when that individual dies.
+- **Repeated fresh learning opportunities:** they train for **2,000 episodes × 100 ticks**, respawning agents each episode. Caught prey remain in their simulation and continue producing experience. Our single continuous ecosystem removes unsuccessful learners and eventually ends, so the agents that most need experience get the least.
+- **Stabilization and exploration:** they use target networks, soft updates (0.01), actor/critic learning rates 1e−4/1e−3, and exploration/action noise decaying toward 0.05. Our exploration is fixed and our policy updates occur inside a non-stationary, coevolving population without replay or target critics.
+- **Simpler control problem:** their action is two values in 2D—forward acceleration and heading rotation. Our policy explores seven outputs for 3D translation and quaternion rotation, increasing the search burden even though the hidden-neuron counts are comparable.
+
+The paper's success therefore supports the **survival-only reward hypothesis**, but not our specific independent one-step REINFORCE implementation.
+
+### Neuroevolution evidence
+
+Such et al., [“Deep Neuroevolution: Genetic Algorithms are a Competitive Alternative for Training Deep Neural Networks for Reinforcement Learning”](https://arxiv.org/abs/1712.06567) (2018), shows that gradient-free evolution can train even million-parameter policies. Important qualifications are that it evaluates an explicit population of parameter vectors, applies truncation selection and elitism, and repeatedly evaluates elites (30 extra episodes for its top candidates). It also reports that novelty search can succeed on a deceptive sparse-reward maze where reward maximization fails.
+
+Our reproduction-with-mutation is not automatically equivalent to that training procedure. We have no controlled generation evaluation, elite preservation/re-evaluation, shared species policy, or novelty archive. This paper motivates a real evolutionary experiment as an alternative to actor–critic; it does not show that adding mutation or neurons to the current continuous ecosystem will solve learning.
+
+### Ranked hypotheses to investigate next
+
+1. **Credit assignment is too local.** One-step energy REINFORCE can reinforce an immediately successful contact, but it cannot assign discounted credit to the sequence of movements that created that contact. Test multi-step returns/eligibility or a critic before increasing brain size.
+2. **Experience is fragmented and sample-inefficient.** Each agent learns alone from a short, correlated trajectory and carries its experience to the grave. The closest successful work pools experience by species. A shared policy/replay design is a strong candidate for both predators and prey.
+3. **The learning horizon is shorter than the required discovery time.** Death and ecosystem collapse truncate exploration. Published work resets episodes and preserves the trainable policy across resets. Research a training/evaluation split that does not grant artificial food or force behavior.
+4. **Exploration is not matched to the problem.** Fixed independent Gaussian movement noise in a 3D seven-output action space may not produce enough useful, repeatable food-approach trajectories. Compare exploration schedules, structured action noise, or population/novelty methods under frozen hypotheses.
+5. **The task is non-stationary while the optimizer is minimal.** Other agents learn, reproduce, die, and change food availability simultaneously. Replay, target critics, or generational evaluation address this more directly than extra hidden layers.
+6. **Capacity is still unproven as the bottleneck.** Our small tier is already the same order of magnitude as the published actor. Only after measuring returns, gradients, exploration, and learning time should a capacity comparison be justified.
+
+### Research-only next-step protocol
+
+- Add measurement before another treatment: per-species survival time, food sightings/contacts, reward mean/variance, policy entropy, gradient norms, fraction of zero/positive/negative advantages, and food return over horizons longer than one tick. Do not turn these diagnostics into shaped rewards.
+- Establish a frozen-policy/no-gradient control and a learning treatment with identical sensors, energy rules, seeds, and initial policies. Report predator and prey learning separately.
+- Evaluate two clearly different candidate families, not incremental survival tuning:
+  - **Species-shared actor–critic:** shared actor and critic per species, discounted future energy return, shared replay, and fresh training episodes. No pursuit/flocking targets or food-specific reward labels.
+  - **Explicit neuroevolution:** controlled generations, elite preservation and repeated evaluation, with novelty search considered only as a separately declared treatment. Keep lifetime energy/survival as the fitness signal.
+- Pre-register network sizes, training horizon, exploration schedule, seeds, stopping criteria, and primary outcomes before running. A negative result stays in the record; no post-hoc food floors, attack timers, forced feeding, or teacher pursuit to make it pass.
+- If a shared-learner proof of concept works in a stationary single-species foraging task, then restore predators/prey and test whether the learned behavior survives coevolution. This isolates learning failure from ecological collapse without scripting the desired movement.
+
+The immediate research question is therefore **“can the learning algorithm acquire useful multi-step behavior from the available experience?”**, not **“how many more neurons should we add?”**
+
+## Current Status (2026-11-21)
 
 The original core refactor provided C++23, presets, tests, flat `float` matrices,
 reused scratch buffers, memoized forward passes, spatial grids, and `golnn_bench`.
@@ -101,6 +163,75 @@ A regression test verifies that every propagated item has an earlier plant withi
 configured radius. All tiers completed healthy 3,000-tick runs, with increased feeding
 activity and strong reproduction. Full sanitizer and Vulkan validation checks pass.
 
+### Generic energy outcomes and grouping incentives — completed
+
+Ordinary vegetation is toxic 25% of the time by default, with +50/-25 configurable energy
+outcomes for beneficial/toxic plants. Emergency regrowth remains beneficial so ecological
+recovery is possible. Both plant types share exactly the same perception and eating path;
+green/red colors exist only in render snapshots. Toxic food can kill, and no avoidance
+rule or toxicity sensor was added.
+
+Autonomous state-policy actions are now sampled from the softmax and trained with a
+one-step REINFORCE update from the next tick's normalized energy delta and running
+baseline. `energy_reward_learning` disables this update and restores argmax selection.
+Teacher gradients are scaled when accumulated rather than scaling the whole batch at
+apply time, allowing supervised and policy gradients to coexist correctly during handover.
+Mean reward/advantage and toxic-food counts are exposed in GUI, benchmark, and CSV output.
+
+Close feeders receive a distance-weighted metabolic saving capped at 15% over six
+full-warmth neighbours. This supplies a physical grouping incentive without a friend-count
+reward. The old ROAM follow-neighbour target was removed; neutral friend sensing remains.
+This is an incentive, not evidence of emergent flocking. The supporting research analogue
+is [arXiv:2308.12624](https://arxiv.org/abs/2308.12624), where survival pressure evolved
+swarming without a flocking reward.
+
+Focused tests cover safe/toxic sensor equality, energy gain/loss and death, spawn and
+emergency-regrowth controls, renderer-only colors, positive/negative policy gradients,
+the metabolic cap, and the absence of ROAM follow steering. Release, ASan, UBSan, TSan,
+cppcheck, and Vulkan validation pass. A 3,000-tick seed-42 run finished with 309 agents,
+182 births, and 173 deaths; three 300-tick 1,000-agent samples were exactly reproducible
+with a median of **3.4752 ms/tick** on 12 workers. These are health/performance checks,
+not behavioral A/B evidence.
+
+### Predator continuous energy-policy movement — implemented; measured result negative
+
+The former predator lesson directly aimed movement at feeder prey or meat and supplied a
+prey-dependent HUNT state. That made pursuit largely scripted. Both the movement target
+and the teacher-goal perception channels are now removed for predators, and their initial
+high-level teacher state is neutral ROAM. Existing prey/meat vision, scent, hearing, and
+other senses remain unchanged. Feeder teacher-forcing is unchanged.
+
+Predator movement now samples all seven raw ls3DRNN outputs from a Gaussian continuous
+policy (default standard deviation 0.1). On the following tick, the same generic normalized
+energy delta used by the state learner credits that sampled action with a one-step
+REINFORCE gradient and running baseline. Residuals are clamped for stability. The previous
+command, action, and transform are retained so backpropagation reconstructs the exact
+policy input. The no-learning control keeps the same stochastic exploration but disables
+both policy-gradient paths; it does not restore pursuit teaching.
+
+Predation events and meat consumption are counted in simulation checksums, GUI statistics,
+benchmark output, and experiment CSVs. Tests cover gradient sign, sampled-action speed
+bounds, deterministic sampling, absence of teacher-target/channel leakage, exclusion from
+supervised movement training, predation/meat accounting, and spoilage of vegetation, toxic
+vegetation, and meat. An integration test also drives an actual +5 predation, verifies the
+next tick's +4.95 energy outcome reaches the previous movement-policy gradient, and verifies
+the no-learning control leaves that brain unchanged. Release, ASan, UBSan, and TSan suites
+pass (10/10 in each); cppcheck passes after the integrated reward test.
+
+The old 15,000-tick pursuit-teacher batch was stopped and is not comparable. The fresh
+baseline/combined matrix completed for small, medium, and large tiers: 15,000 ticks,
+20 matched seeds per variant, 300 initial agents, 200 initial food, world 100, and 12
+workers (120 runs total). **Every run ended extinct.** Early predation/meat activity did
+not become sustained hunting, and increasing brain size did not rescue the population.
+Results and paired analysis are saved under `experiments/predator-policy/`; do not claim
+learned hunting from this mechanism alone.
+
+### Predator heading and propulsion refinement — measured result negative
+
+The identity-anchored rotation and 0.10/unit propulsion experiment completed 40 small-tier runs; all ended extinct. Full output and analysis remain in `small-baseline-learning-propulsion-15000.csv` and `analysis-propulsion-15000.md`.
+
+Post-hoc food-value, food-floor, flee-radius, reproduction, and attack-cooldown pilots were rejected as outcome-driven tuning and removed from the evidence set. The next frozen model restores original ecology values and adds the same hunger sensor and overeating energy physiology to feeders and predators. Both movement and state networks receive hunger; no network is told which action to take. Its independent `small-hunger-15000.csv` matrix completed 40 runs; all ended extinct and food-outcome paired intervals included zero. The negative result stands without further outcome-driven adjustments.
+
 ### Teacher-to-autonomous state selection — completed
 
 The state brain now has eight outputs: IDLE, ROAM, HUNT, FLEE, REST, GRAZE, EXPLORE,
@@ -112,8 +243,8 @@ claim of a complete new reinforcement-learning algorithm.
 Offspring now inherit the parent's state brain and autonomy and apply bounded mutation,
 instead of discarding the state policy with a new random network. The movement targets
 for new states stay simple (rest, slow graze, forward exploration, scent investigation);
-no social/herding rules were added. Perception layout v3 expands the state block and adds
-autonomy to movement/state inputs. UI and CSV expose mean autonomy and new-state counts.
+no social/herding rules were added. Perception layout v4 retains the expanded state block and autonomy channels, then
+appends shared hunger to movement/state inputs. UI and CSV expose mean autonomy and new-state counts.
 
 Focused tests prove teacher-phase stability, exploration reachability, zero REST teacher
 translation, deterministic bounded mutation, and inheritance. Healthy 3,000-tick runs
@@ -332,8 +463,21 @@ measurable behavioral value that justifies their compute cost.
 
 - [x] Anneal teacher forcing gradually per agent/generation, with safe fallback and
       telemetry for the teacher-to-autonomy transition.
-- [ ] Add temperature-controlled state exploration instead of permanent hard argmax;
-      anneal exploration and log state occupancy.
+- [x] Sample autonomous states from the policy softmax and apply generic one-step energy-
+      delta REINFORCE updates with a running baseline, telemetry, and an off switch.
+- [x] Add beneficial/toxic energy outcomes without type-specific senses or rewards, plus a
+      capped neighbourhood metabolic incentive without social steering or social rewards.
+- [x] Run a short-horizon 20-seed, 3,000-tick matched A/B study (80 runs) for toxic-food selection,
+      cohesion, survival, and population. Combined versus baseline changed nearest-feeder
+      distance by -0.146 units, grouped feeders by -0.57 percentage points, and toxic
+      consumption by +1.34 points; exploratory paired 95% CIs all included zero. No learned
+      grouping or food avoidance is claimed. Live/benchmark state occupancy remains available.
+      Raw results: `/tmp/golnn-ab-results-20.csv` (session artifact).
+- [ ] Follow up at 15,000 ticks (about seven minutes at full autonomy) before drawing
+      longer-horizon learning conclusions; inspect telemetry trajectories for any positive result.
+- [ ] Add discounted multi-step returns or an actor-critic baseline only if one-step credit
+      assignment is shown to be insufficient.
+- [ ] Add temperature-controlled exploration annealing and log state occupancy.
 - [ ] Detect hidden activation saturation and stabilize training before increasing brain
       size. Add gradient/weight clamps or normalization only when measurements support it.
 - [ ] Experiment with crossover and evolvable bounded hypergenes (learning rate, batch
@@ -425,3 +569,13 @@ networks and frequent host interaction can make it slower than the optimized CPU
 
 This order gets more agents and a healthier observable ecosystem early, while creating
 the exact data layouts and renderer boundary needed for larger brains and Vulkan later.
+
+### Next predator-policy experiment
+
+The small, medium, and large 15,000-tick matrices ended extinct in every seed, despite the
+integrated reward-path test passing. Before adding a more complex learning algorithm, test the action
+parameterization: use separate translation and quaternion exploration scales, with much
+smaller quaternion noise, and compare `baseline` against `learning_only` so thermoregulation
+does not confound predator learning. Record extinction times and predation/meat trajectories,
+not just final-tick values. Multi-step returns or eligibility traces are a later option if
+one-step credit still fails under a usable exploration policy.

@@ -120,4 +120,42 @@ TEST_CASE(state_brain_mutation_is_bounded_and_deterministic)
 	for(const float value : output) CHECK(std::isfinite(value));
 }
 
+
+TEST_CASE(policy_gradient_follows_positive_and_negative_energy_advantage)
+{
+	const vector<float> input = {0.25f, -0.5f, 1.0f, 0.75f};
+	constexpr size_t action = 1;
+	auto probability = [&](lsRNN& rnn) {
+		rnn.reset_state();
+		return rnn.forward_pass(input)[action];
+	};
+
+	lsRNN encouraged(4, 10, 3, Task::CLASSIFICATION, 123);
+	const float encouraged_before = probability(encouraged);
+	for(int i = 0; i < 30; ++i)
+	{
+		encouraged.policy_gradient_step(input, action, 0.5f);
+		encouraged.apply_and_clear_gradients(0.05f, 1);
+	}
+	CHECK(probability(encouraged) > encouraged_before);
+
+	lsRNN discouraged(4, 10, 3, Task::CLASSIFICATION, 123);
+	const float discouraged_before = probability(discouraged);
+	for(int i = 0; i < 30; ++i)
+	{
+		discouraged.policy_gradient_step(input, action, -0.5f);
+		discouraged.apply_and_clear_gradients(0.05f, 1);
+	}
+	CHECK(probability(discouraged) < discouraged_before);
+}
+
+TEST_CASE(zero_policy_advantage_does_not_change_network)
+{
+	lsRNN rnn(4, 10, 3, Task::CLASSIFICATION, 123);
+	const auto before = rnn.checksum();
+	rnn.policy_gradient_step({0.25f, -0.5f, 1.0f, 0.75f}, 1, 0.0f);
+	rnn.apply_and_clear_gradients(0.05f, 1);
+	CHECK(rnn.checksum() == before);
+}
+
 TEST_MAIN

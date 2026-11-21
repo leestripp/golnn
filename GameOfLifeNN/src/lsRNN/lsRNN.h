@@ -47,7 +47,11 @@ public:
 
 	// Single-step training convenience: reset_state + forward + backpropagate
 	// for a length-1 sequence without any per-call vector allocations.
-	void train_step(const vector<float>& input, const vector<float>& expected_output);
+	void train_step(const vector<float>& input, const vector<float>& expected_output,
+		float gradient_scale = 1.0f);
+	// REINFORCE gradient for -advantage * log(probability[action]). The
+	// accumulated gradient can be applied alongside ordinary supervised steps.
+	void policy_gradient_step(const vector<float>& input, size_t action, float advantage);
 
 	void apply_and_clear_gradients(float learning_rate, size_t batch_size);
 	void mutate(float mutation_rate, float mutation_amount, std::mt19937& rng);
