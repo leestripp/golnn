@@ -579,3 +579,14 @@ smaller quaternion noise, and compare `baseline` against `learning_only` so ther
 does not confound predator learning. Record extinction times and predation/meat trajectories,
 not just final-tick values. Multi-step returns or eligibility traces are a later option if
 one-step credit still fails under a usable exploration policy.
+
+### Future experiment: sensors as attention tokens
+
+Lee's call (2026-11-28): injecting sensor data as attention-layer tokens is worth trying
+with our own design. The published precedent (Perceiver, HPT, relational RL, sensor-token
+robot policies), the expected benefits and limits for our tiny per-individual brains, and
+a sketch of a minimal Perceiver-style experiment are documented in
+[docs/sensors-as-attention.md](docs/sensors-as-attention.md). Keep the details there, not
+here; pre-register the design before running it, and sequence it with the
+credit-assignment/experience-pooling work since attention alone does not fix those known
+blockers.
