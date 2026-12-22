@@ -9,7 +9,7 @@ Guidance for AI coding agents working in this repository.
 
 ## Project Overview
 
-**GameOfLifeNN** (binary: `golnn`, v0.10.0) is an Artificial Life (A-Life) simulation
+**GameOfLifeNN** (binary: `golnn`, v0.10.1) is an Artificial Life (A-Life) simulation
 written in C++23. Autonomous 3D agents with evolving Recurrent Neural Network (RNN)
 "brains" compete for food, reproduce with mutation, and adapt over generations in a
 bounded OpenGL-rendered world. The goal is emergent behavior (flocking, pursuit-evasion,
