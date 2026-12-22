@@ -9,7 +9,7 @@ Guidance for AI coding agents working in this repository.
 
 ## Project Overview
 
-**GameOfLifeNN** (binary: `golnn`, v0.9.0) is an Artificial Life (A-Life) simulation
+**GameOfLifeNN** (binary: `golnn`, v0.10.0) is an Artificial Life (A-Life) simulation
 written in C++23. Autonomous 3D agents with evolving Recurrent Neural Network (RNN)
 "brains" compete for food, reproduce with mutation, and adapt over generations in a
 bounded OpenGL-rendered world. The goal is emergent behavior (flocking, pursuit-evasion,
@@ -157,7 +157,7 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
 
 ## Conventions & Gotchas for Agents
 
-- Perception layout v3 lives in `Perception.h`: channels 0-30 are legacy-compatible,
+- Perception layout v5 lives in `Perception.h`: channels 0-30 are legacy-compatible,
   27-34 hold eight states, and 35-49 add motion/goal/context/autonomy. Use named
   indices, not new magic numbers. Vision is
   300 degrees; scent/hearing are omnidirectional. Share spatial-grid visits for
@@ -176,8 +176,9 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
   `state_autonomy_ramp_ticks = 0` preserves teacher-only behavior for comparison.
 - Generic outcome learning: the only learning reward is the next tick's normalized energy
   delta with a running baseline and one-step REINFORCE update. Never add food-type,
-  toxicity, friend-count, or flocking rewards. Toxic and beneficial vegetation must remain
-  identical in perception and teacher targets; red/green is renderer-only. Energy learning
+  toxicity, friend-count, or flocking rewards. Plant profiles are distinguishable by sight, smell and taste.
+  Keep nutritional labels out of perception and teacher targets. FoodPolicy learns
+  from measured bite energy deltas, including witnessed outcomes. Red/green is renderer-only. Energy learning
   updates autonomous state policies for all agents and continuous movement policies for
   predators. `energy_reward_learning = false` disables both gradients and restores
   autonomous argmax state selection; predator exploration remains enabled for matched
@@ -196,7 +197,7 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
   after boundary clamping (default 0.02, flat for the entire lifespan, no free-start
   curriculum). Basal metabolism is also shared at 0.02/tick. Predation transfers 5
   energy from prey to predator; meat and vegetation provide 50. Both types expose
-  normalized hunger in perception layout v4 (51 movement inputs, 19 state inputs).
+  normalized hunger in perception layout v5 (55 movement inputs, 23 state inputs).
   Healthy reserve is 1.5 times reproduction energy; excess food is discarded and
   costs 25% of the excess as generic energy. Hunger never forces a movement/state
   action and there is no feeding/attack timer. The batched supervised movement

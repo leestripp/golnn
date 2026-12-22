@@ -43,6 +43,8 @@ add_subdirectory(GameOfLifeNN)
 # --- Headless benchmark: ticks/sec without GTK/GL ---
 add_executable(golnn_bench bench/bench.cpp)
 target_link_libraries(golnn_bench PRIVATE golnn_core golnn-warnings)
+add_executable(golnn_motor bench/motor.cpp)
+target_link_libraries(golnn_motor PRIVATE golnn_core golnn-warnings)
 
 # --- Tests ---
 # Framework-free unit tests (test/test_framework.h); one executable per

@@ -157,4 +157,38 @@ TEST_CASE(movement_policy_gradient_follows_the_energy_advantage_sign)
 	for(const float value : negative_mean) CHECK(std::isfinite(value));
 }
 
+TEST_CASE(position_scaling_only_affects_neural_inputs)
+{
+	ls3DRNN scaled(3, {8}, 42);
+	auto reference = scaled;
+	glm::mat4 pose(1);
+	pose[3] = glm::vec4(32, -16, 8, 1);
+	scaled.set_state(pose);
+	const vector<float> command{1, 0, 0};
+	const auto original = scaled.get_prediction(command);
+	scaled.set_position_scale(1.0f / 64);
+	auto normalized = pose;
+	normalized[3] = glm::vec4(0.5f, -0.25f, 0.125f, 1);
+	reference.set_state(normalized);
+	CHECK(scaled.get_prediction(command) == reference.get_prediction(command));
+	CHECK(scaled.get_prediction(command) != original);
+	CHECK(scaled.get_state() == pose);
+	CHECK(ls3DRNN(scaled).get_prediction(command) == reference.get_prediction(command));
+}
+
+TEST_CASE(motor_brain_learns_opposite_commands_without_a_fixed_mapping)
+{
+	ls3DRNN brain(3, movement_hidden_dims(BrainTier::SMALL), 42);
+	const vector<float> left{-1, 0, 0}, right{1, 0, 0};
+	for(int step = 0; step < 30; ++step)
+	{
+		// An arbitrary mapping from the first input to the second output.
+		brain.train_step(left, {0, 1, 0, 0, 0, 0, 0}, 0.25f);
+		brain.train_step(right, {0, -1, 0, 0, 0, 0, 0}, 0.25f);
+		brain.apply_and_clear_gradients(0.05f, 2);
+	}
+	CHECK(brain.get_prediction(left)[1] > 0.6f);
+	CHECK(brain.get_prediction(right)[1] < -0.6f);
+}
+
 TEST_MAIN

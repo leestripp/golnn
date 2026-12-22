@@ -31,6 +31,7 @@ struct Food {
 	size_t m_food_type;
     glm::vec3 position;
 	std::size_t age_ticks = 0;
+	float variation = 0.0f;
 };
 
 // A simple struct to represent a sound event in the world for one tick
@@ -42,6 +43,9 @@ struct SoundEvent {
 class Simulation
 {
 public:
+	// Call before starting the tick thread and after joining it.
+	bool start_history(const std::string& path);
+	void finish_history();
     Simulation(size_t initial_agents, size_t initial_food, float world_size, SimulationConfig config = {});
 	~Simulation();
 	
@@ -77,6 +81,9 @@ public:
 	const SimulationConfig& get_config() const { return m_config; }
 	std::size_t worker_count() const;
 	EcologyStats ecology_stats() const;
+	glm::vec2 plant_visual(const Food& food) const;
+	glm::vec2 plant_odor(const Food& food, float distance_sq) const;
+	glm::vec2 plant_taste(const Food& food) const;
 	std::shared_ptr<const WorldSnapshot> render_snapshot() const
 	{
 		return m_render_snapshot.load();
@@ -98,7 +105,9 @@ private:
 	void update_food_decay();
 	void update_food_regrowth();
 	void train_movement_brains();
-	void write_telemetry();
+	void write_telemetry(bool force = false);
+	void write_header();
+	bool m_history = false;
 	void publish_render_snapshot();
 	void rebuild_agent_grids();
 	void rebuild_food_grids();
@@ -118,6 +127,19 @@ private:
 	static constexpr float PREDATION_ENERGY_TRANSFER = 5.0f;	// Energy transferred from prey to predator
 	SimulationConfig m_config;
 	std::mt19937 m_rng;
+	std::mt19937 m_plant_rng;
+	bool m_profiles_swapped = false;
+	struct Meal
+	{
+		std::size_t food_index = 0;
+		float outcome = 0;
+		bool occurred = false;
+	};
+	std::vector<Meal> m_meals;
+	void observe_meals();
+	std::size_t m_declined = 0;
+	std::size_t m_toxic_declined = 0;
+	std::size_t m_witnessed = 0;
 	std::unique_ptr<ThreadPool> m_thread_pool;
 
 	// Frozen before the parallel update phase. Agents sense other agents from

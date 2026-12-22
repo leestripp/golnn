@@ -29,7 +29,10 @@ namespace
 		std::size_t workers = 0;
 		bool fixed_food = false;
 		bool energy_learning = true;
+		bool sample_frozen_policy = false;
 		bool thermoregulation = true;
+		bool observations = true;
+		std::size_t reverse_after = 0;
 		float toxic_probability = 0.25f;
 		float propulsion_cost = 0.02f;
 		std::size_t food_lifetime = 1800;
@@ -92,16 +95,23 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large] [--scalar-brains] [--no-energy-learning] [--no-thermoregulation] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large] [--scalar-brains] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
 				std::exit(0);
 			}
 			if(arg == "--scalar-brains")
 			{
 				options.use_batched_brains = false;
 			}
-			else if(arg == "--no-energy-learning")
+			else if(arg == "--no-energy-learning" || arg == "--sample-frozen-policy")
 			{
 				options.energy_learning = false;
+				options.sample_frozen_policy = arg == "--sample-frozen-policy";
+			}
+			else if(arg == "--no-observation") options.observations = false;
+			else if(arg == "--reverse-after")
+			{
+				if(++i >= argc) throw std::invalid_argument("--reverse-after requires a tick count");
+				options.reverse_after = parse_size(argv[i], "reversal tick");
 			}
 			else if(arg == "--no-thermoregulation")
 			{
@@ -167,12 +177,15 @@ namespace
 	{
 		SimulationConfig config;
 		config.seed = options.seed;
+		if(!options.observations) config.observation_strength = 0;
+		config.reverse_profiles_after = options.reverse_after;
 		config.worker_count = options.workers;
 		config.brain_tier = options.brain_tier;
 		config.use_batched_brains = options.use_batched_brains;
 		config.publish_render_snapshots = false;
 		config.food_regrowth_mode = options.fixed_food ? FoodRegrowthMode::FIXED : FoodRegrowthMode::ADAPTIVE;
 		config.energy_reward_learning = options.energy_learning;
+		config.sample_frozen_policy = options.sample_frozen_policy;
 		config.feeder_group_max_energy_saving = options.thermoregulation ? 0.15f : 0.0f;
 		config.toxic_vegetation_probability = options.toxic_probability;
 		config.movement_energy_cost_per_unit = options.propulsion_cost;
@@ -204,6 +217,9 @@ namespace
 		          << " deaths=" << stats.total_deaths
 		          << " vegetation_eaten=" << stats.total_vegetables_eaten
 		          << " toxic_vegetation_eaten=" << stats.total_toxic_vegetables_eaten
+		          << " declined=" << stats.declined
+		          << " toxic_declined=" << stats.toxic_declined
+		          << " witnessed=" << stats.witnessed
 		          << " food_decayed=" << stats.total_food_decayed
 		          << " predation_events=" << stats.total_predation_events
 		          << " meat_eaten=" << stats.total_meat_eaten
@@ -235,9 +251,12 @@ int main(int argc, char** argv)
 		          << " world=" << options.world
 		          << " samples=" << options.samples
 		          << " seed=" << options.seed
+		          << " sample_frozen_policy=" << options.sample_frozen_policy
 		          << " energy_learning=" << (options.energy_learning ? "on" : "off")
 		          << " thermoregulation=" << (options.thermoregulation ? "on" : "off")
 		          << " toxic_probability=" << options.toxic_probability
+		          << " observations=" << options.observations
+		          << " reverse_after=" << options.reverse_after
 		          << " food_lifetime=" << options.food_lifetime
 		          << " brain_tier=" << brain_tier_name(options.brain_tier)
 		          << " batched=" << (options.use_batched_brains ? "yes" : "no") << '\n';

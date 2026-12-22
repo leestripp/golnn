@@ -21,6 +21,10 @@ struct EcologyStats
 	std::size_t total_vegetables_eaten = 0;
 	std::size_t total_toxic_vegetables_eaten = 0;
 	std::size_t total_food_decayed = 0;
+	std::size_t declined = 0;
+	std::size_t toxic_declined = 0;
+	std::size_t witnessed = 0;
+	bool profiles_swapped = false;
 	std::size_t total_predation_events = 0;
 	std::size_t total_meat_eaten = 0;
 	double mean_energy = 0.0;

@@ -166,6 +166,14 @@ float lsRNN::get_loss_mse(const vector<float>& predicted, const vector<float>& e
 	return loss / static_cast<float>(predicted.size());
 }
 
+const vector<float>& lsRNN::advance_state(const vector<float>& input)
+{
+	m_h_history[0] = h;
+	m_h_history_size = 1;
+	m_h_history_head = 1;
+	return forward_pass(input);
+}
+
 void lsRNN::reset_state()
 {
 	fill(h.begin(), h.end(), 0.0f);
@@ -207,8 +215,7 @@ const vector<float>& lsRNN::forward_pass(const vector<float>& input_vector)
 
 	h = m_h_new;
 
-	// Retain physical slots across calls. Agent::train_step() resets every
-	// tick, so reusing slot 1 here is what keeps that path allocation-free.
+	// Online agents reuse slots 0 and 1 for the previous and current states.
 	if(m_h_history_size == m_h_history.size() && m_h_history.size() < MAX_HISTORY)
 	{
 		m_h_history.push_back(h);
@@ -382,6 +389,14 @@ void lsRNN::train_step(const vector<float>& input, const vector<float>& expected
 void lsRNN::policy_gradient_step(const vector<float>& input, const size_t action,
 	const float advantage)
 {
+	if(advantage == 0.0f) return;
+	reset_state();
+	forward_pass(input);
+	credit_last_action(input, action, advantage);
+}
+
+void lsRNN::credit_last_action(const vector<float>& input, const size_t action, const float advantage)
+{
 	if(m_task != Task::CLASSIFICATION)
 		throw invalid_argument("lsRNN::policy_gradient_step requires a classification network");
 	if(action >= output_dim) throw out_of_range("lsRNN::policy_gradient_step action");
@@ -389,8 +404,7 @@ void lsRNN::policy_gradient_step(const vector<float>& input, const size_t action
 		throw invalid_argument("lsRNN::policy_gradient_step advantage must be finite");
 	if(advantage == 0.0f) return;
 
-	reset_state();
-	const vector<float>& predicted = forward_pass(input);
+	const vector<float>& predicted = m_output;
 	m_seq_input[0] = input;
 	m_seq_output[0] = predicted;
 	m_seq_expected[0].resize(output_dim);
@@ -424,7 +438,11 @@ void lsRNN::apply_and_clear_gradients(float learning_rate, size_t batch_size)
 		b_o[i] -= lr_per_sample * m_db_o_acc[i];
 	}
 
-	// Reset accumulators to zero for the next batch
+	clear_gradients();
+}
+
+void lsRNN::clear_gradients()
+{
 	fill(m_dW_xh_acc.begin(), m_dW_xh_acc.end(), 0.0f);
 	fill(m_dW_hh_acc.begin(), m_dW_hh_acc.end(), 0.0f);
 	fill(m_dW_ho_acc.begin(), m_dW_ho_acc.end(), 0.0f);

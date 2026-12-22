@@ -35,6 +35,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <iomanip>
+#include <filesystem>
+#include <ctime>
 #include <sstream>
 #include <stop_token>
 #include <thread>
@@ -203,6 +205,20 @@ void Game::on_startup()
 #endif
 	setup_world_bounds();
 
+	// Only the primary GUI instance reaches startup. Keep each session separate.
+	const auto directory = std::filesystem::path(g_get_user_state_dir()) / "golnn" / "history";
+	std::error_code error;
+	std::filesystem::create_directories(directory, error);
+	const auto now = std::time(nullptr);
+	std::ostringstream filename;
+	filename << std::put_time(std::localtime(&now), "%Y-%m-%d_%H-%M-%S")
+		<< "_" << m_simulation.get_config().seed << ".csv";
+	const auto path = directory / filename.str();
+	if(error || !m_simulation.start_history(path.string()))
+		std::cerr << "Cannot save simulation history to " << path << '\n';
+	else
+		std::clog << "Saving simulation history to " << path << '\n';
+
 	m_window.signal_realize().connect([this]() {
 		m_timer_connection = Glib::signal_timeout().connect(
 			sigc::mem_fun(*this, &Game::on_timer_tick), 4);
@@ -244,6 +260,7 @@ int Game::run()
 {
 	const int result = m_app->run();
 	stop_simulation();
+	m_simulation.finish_history();
 	return result;
 }
 
@@ -401,6 +418,9 @@ void Game::update_experiment_metrics(const EcologyStats& stats)
 		"Food outcomes\nBeneficial eaten: " + std::to_string(beneficial_eaten)
 		+ " | Toxic eaten: " + std::to_string(toxic_eaten)
 		+ " (" + fixed_number(toxic_share) + "%)\nFood spoiled: " + std::to_string(stats.total_food_decayed)
+		+ "\nDeclined contacts: " + std::to_string(stats.declined)
+		+ " (" + std::to_string(stats.toxic_declined) + " toxic)"
+		+ "\nWitnessed meals: " + std::to_string(stats.witnessed)
 		+ "\nPredation hits: " + std::to_string(stats.total_predation_events)
 		+ " | Meat eaten: " + std::to_string(stats.total_meat_eaten)
 		+ "\nPredator turn: " + fixed_number(stats.mean_predator_turn_angle * 180.0 / 3.14159265358979323846)

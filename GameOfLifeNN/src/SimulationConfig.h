@@ -27,6 +27,16 @@ struct SimulationConfig
 	// 0 selects the machine's hardware concurrency; 1 is the serial fallback.
 	std::size_t worker_count = 0;
 
+	// World units. Both species use the same visual range for other species.
+	float opponent_vision_radius = 15.0f;
+	float food_vision_radius = 25.0f;
+	float scent_radius = 12.0f;
+	float hearing_radius = 20.0f;
+	float observation_radius = 10.0f;
+	float observation_strength = 0.1f;
+	// Swap cue profiles after this many complete ticks. Zero keeps them fixed.
+	std::size_t reverse_profiles_after = 0;
+
 	BrainTier brain_tier = BrainTier::SMALL;
 	std::size_t state_teacher_ticks = 300;
 	std::size_t state_autonomy_ramp_ticks = 2000;
@@ -35,6 +45,7 @@ struct SimulationConfig
 	// movement receive the subsequent energy delta as REINFORCE reward. No
 	// food/social labels are used; no-learning controls retain exploration.
 	bool energy_reward_learning = true;
+	bool sample_frozen_policy = false; // Matched stochastic control without reward gradients.
 	float energy_reward_learning_rate = 0.25f;
 	// Predator translation and identity-anchored quaternion residuals explore
 	// independently; no pursuit/meat teacher target is used. Feeder teacher

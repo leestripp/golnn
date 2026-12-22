@@ -1,0 +1,23 @@
+# Plant cues and social learning pilot
+
+Before running, fix seed 42, 100 agents, 50 plants, world 100, four workers, small tier, standard ecology and energy learning. Run the benchmark for 1,999 measured ticks plus one warmup. Compare social strength 0.1 with zero. Both runs reverse the two visual and chemical profiles after tick 1,000, including existing plants, keeping energy, toxicity frequency and positions unchanged. No training reset. The separate live GUI uses a fresh seed and stable profiles.
+
+The primary descriptive metric is beneficial acceptance minus toxic acceptance, each measured as bites divided by bites plus refusals for that plant type. Use 500-tick windows, show missing denominators, and count repeated contacts as repeated decisions. Expect preferences to weaken after reversal and recover with experience. Compare the final window between arms. Track witnessed meals and survival. This pilot cannot separate selection from learning or establish a population effect. Preserve negative results and do not retune against this seed.
+
+## Results
+
+| Ticks | With observation, beneficial | With observation, toxic | Difference | Individual only, beneficial | Individual only, toxic | Difference |
+|---|---:|---:|---:|---:|---:|---:|
+| 1–500 | 184/266 | 64/144 | +24.73 pp | 184/266 | 64/144 | +24.73 pp |
+| 501–1,000 | 3/3 | 10/16 | +37.50 pp | 3/3 | 10/16 | +37.50 pp |
+| 1,001–1,500 | 12/17 | 21/29 | −1.83 pp | 12/22 | 21/29 | −17.87 pp |
+| 1,501–2,000 | 662/836 | 93/134 | +9.78 pp | 665/839 | 167/230 | +6.65 pp |
+
+The final difference between groups was +3.13 percentage points. Both groups still accepted most toxic contacts. The windows surrounding the reversal had few offers, especially the three beneficial contacts just before reversal. Both groups ended with 16 predators. There were 400 feeders and 5,651 witnessed meals with observation, versus 388 feeders without it. Observations count observer–meal pairs. A single seed and a changing population cannot establish an advantage or individual relearning.
+
+Reproduce using the Release build. Output files are [social.csv](social.csv) and [individual.csv](individual.csv).
+
+```sh
+./build/golnn_bench 1999 100 50 100 --seed 42 --workers 4 --brain-tier small --reverse-after 1000 --telemetry social.csv
+./build/golnn_bench 1999 100 50 100 --seed 42 --workers 4 --brain-tier small --reverse-after 1000 --no-observation --telemetry individual.csv
+```

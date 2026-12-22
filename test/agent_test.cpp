@@ -8,6 +8,7 @@
 #include "test_framework.h"
 
 #include <glm/gtx/transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 #include <cmath>
 
@@ -219,6 +220,9 @@ TEST_CASE(predators_have_neutral_senses_without_a_pursuit_teacher)
 	for(std::size_t i = 0; i < 3; ++i)
 		CHECK(predator.m_perception[perception::GOAL_DIRECTION + i] == 0.0f);
 	CHECK(predator.m_perception[perception::GOAL_ALIGNMENT] == 0.0f);
+	for(std::size_t i = 0; i < 3; ++i)
+		CHECK(predator.movement_input()[perception::GOAL_DIRECTION + i] == 0.0f);
+	CHECK_NEAR(predator.movement_input()[perception::THREAT_DISTANCE], 5.0f / 15, 1e-5f);
 	for(const float value : predator.movement_target()) CHECK(value == 0.0f);
 	const auto before_teacher_step = predator.m_brain.checksum();
 	predator.train_movement();
@@ -271,9 +275,9 @@ TEST_CASE(perception_encodes_food_distance_energy_and_state)
 
 TEST_CASE(perception_v2_tracks_goal_motion_and_compact_state_inputs)
 {
-	CHECK(perception::VERSION == 4);
-	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 51);
-	CHECK(Agent::STATE_BRAIN_INPUT_DIM == 19);
+	CHECK(perception::VERSION == 5);
+	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 55);
+	CHECK(Agent::STATE_BRAIN_INPUT_DIM == 23);
 	Simulation sim(0, 0, 100.0f);
 	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 55.0f));
 	sim.m_food.push_back({FoodType::VEGETABLE, glm::vec3(0.0f, 0.0f, 5.0f)});
@@ -444,6 +448,125 @@ TEST_CASE(cohesion_metrics_measure_distance_and_grouped_fraction)
 	CHECK_NEAR(stats.grouped_feeder_fraction, 2.0 / 3.0, 1e-6);
 	CHECK_NEAR(stats.mean_feeder_nearest_distance, 22.0 / 3.0, 1e-5);
 	CHECK_NEAR(stats.feeder_group_radius, 3.0, 1e-6);
+}
+
+TEST_CASE(reproduction_preserves_environmental_credit_for_parent_only)
+{
+	Simulation sim(0, 0, 100.0f);
+	auto parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0), 100);
+	parent.consume_food_energy(50);
+	auto child = parent.reproduce();
+	CHECK_NEAR(parent.m_energy + child.m_energy, 150.0f, 1e-5f);
+	CHECK(parent.prepare_update(sim));
+	CHECK(child.prepare_update(sim));
+	CHECK_NEAR(parent.m_last_energy_reward, 49.98f / 50, 1e-5f);
+	CHECK_NEAR(child.m_last_energy_reward, -0.02f / 50, 1e-5f);
+}
+
+TEST_CASE(feeder_translation_and_turn_use_body_coordinates)
+{
+	for(float angle : {-1.2f, 0.6f, 1.2f})
+	{
+		Simulation sim(0, 0, 100.0f);
+		const auto pose = glm::rotate(glm::mat4(1), angle, glm::vec3(0, 1, 0));
+		sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {4}, 42),
+			pose, Agent::AgentType::FEEDER, 0.05f, 50.0f);
+		const glm::vec3 food(0, 3, 4);
+		sim.m_food.push_back({FoodType::VEGETABLE, food});
+		sim.rebuild_spatial_grids();
+		auto& agent = sim.m_agents.front();
+		CHECK(agent.prepare_update(sim));
+		const auto& t = agent.movement_target();
+		const auto& input = agent.movement_input();
+		CHECK_NEAR(agent.m_perception[perception::FOOD_DISTANCE], 5.0f, 1e-5f);
+		CHECK_NEAR(input[perception::FOOD_DISTANCE], 5.0f / 25.0f, 1e-5f);
+		for(std::size_t i = 0; i < 3; ++i)
+		{
+			CHECK_NEAR(input[perception::FOOD_DIRECTION + i], t[i], 1e-5f);
+			CHECK_NEAR(input[perception::GOAL_DIRECTION + i], t[i], 1e-5f);
+			CHECK_NEAR(input[perception::SCENT_DIRECTION + i], t[i], 1e-5f);
+		}
+		const auto direction = glm::normalize(food);
+		CHECK_NEAR(glm::length(glm::mat3(pose) * glm::vec3(t[0], t[1], t[2]) - direction), 0, 1e-5f);
+		const glm::quat turn(1 + t[6], t[3], t[4], t[5]);
+		const auto forward = glm::mat3(pose) * (turn * glm::vec3(0, 0, 1));
+		CHECK(glm::dot(forward, direction) > glm::dot(glm::vec3(pose[2]), direction));
+		CHECK_NEAR(glm::dot(forward, glm::cross(glm::vec3(pose[2]), direction)), 0, 1e-5f);
+	}
+}
+
+TEST_CASE(sampled_control_matches_learning_actions_before_first_weight_update)
+{
+	SimulationConfig config;
+	config.state_teacher_ticks = 0;
+	config.state_autonomy_ramp_ticks = 1;
+	Simulation learning(0, 0, 100.0f, config);
+	config.energy_reward_learning = false;
+	config.sample_frozen_policy = true;
+	Simulation control(0, 0, 100.0f, config);
+	auto actor = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0), 50);
+	auto frozen = actor;
+	for(int i = 0; i < 30; ++i)
+	{
+		actor.update(learning);
+		frozen.update(control);
+		CHECK(actor.m_state == frozen.m_state);
+		CHECK(actor.m_transform == frozen.m_transform);
+	}
+}
+
+TEST_CASE(origin_is_a_valid_food_and_threat_position)
+{
+	Simulation sim(0, 0, 100.0f);
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0, 0, -4), 50));
+	sim.m_food.push_back({FoodType::VEGETABLE, glm::vec3(0)});
+	sim.rebuild_spatial_grids();
+	CHECK(sim.m_agents.front().prepare_update(sim));
+	CHECK(sim.m_agents.front().m_state == Agent::State::HUNT);
+	sim.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR, glm::vec3(0), 50));
+	sim.rebuild_spatial_grids();
+	CHECK(sim.m_agents.front().prepare_update(sim));
+	CHECK(sim.m_agents.front().m_state == Agent::State::FLEE);
+}
+
+TEST_CASE(local_senses_use_independent_cutoffs_for_both_species)
+{
+	for(const auto type : {Agent::AgentType::FEEDER, Agent::AgentType::PREDATOR})
+	for(float distance : {11.9f, 12.0f, 14.9f, 15.0f, 19.9f, 20.0f, 24.9f, 25.0f})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		Simulation sim(0, 0, 100, config);
+		const bool feeder = type == Agent::AgentType::FEEDER;
+		const glm::vec3 target(0, 0, distance);
+		sim.m_agents.push_back(make_agent(type, glm::vec3(0), 50));
+		sim.m_agents.push_back(make_agent(feeder ? Agent::AgentType::PREDATOR : Agent::AgentType::FEEDER, target, 50));
+		sim.m_food.push_back({feeder ? FoodType::VEGETABLE : FoodType::MEAT, target});
+		sim.m_sound_events.push_back({target, 1.0f});
+		sim.tick();
+		const auto& senses = sim.m_agents.front().m_perception;
+		CHECK((senses[perception::THREAT_DISTANCE] > 0) == (distance < 15));
+		CHECK((senses[perception::FOOD_DISTANCE] > 0) == (distance < 25));
+		CHECK((senses[perception::SCENT_INTENSITY] > 0) == (distance < 12));
+		CHECK((senses[perception::SOUND_INTENSITY] > 0) == (distance < 20));
+		CHECK_NEAR(senses[perception::THREAT_PROXIMITY], std::max(0.0f, 1 - distance / 15), 1e-5f);
+	}
+}
+
+TEST_CASE(scent_can_extend_beyond_configured_vision)
+{
+	SimulationConfig config;
+	config.opponent_vision_radius = 3;
+	config.food_vision_radius = 3;
+	config.scent_radius = 22;
+	Simulation sim(0, 0, 100, config);
+	sim.m_agents.push_back(make_agent(Agent::AgentType::PREDATOR, glm::vec3(0), 50));
+	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0, 0, 21), 50));
+	sim.rebuild_spatial_grids();
+	CHECK(sim.m_agents.front().prepare_update(sim));
+	const auto& senses = sim.m_agents.front().m_perception;
+	CHECK(senses[perception::THREAT_DISTANCE] == 0);
+	CHECK(senses[perception::SCENT_INTENSITY] > 0);
 }
 
 TEST_MAIN

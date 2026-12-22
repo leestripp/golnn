@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run matched-seed GameOfLifeNN A/B experiments using only the standard library.
 
-The four variants share initial seeds and scenario sizes. End-of-run measurements
+The variants share initial seeds and scenario sizes. End-of-run measurements
 are evidence for further investigation, not proof of learned flocking or causality.
 """
 
@@ -21,6 +21,7 @@ VARIANTS = (
     ("learning_only", ("--no-thermoregulation",)),
     ("thermoregulation_only", ("--no-energy-learning",)),
     ("combined", ()),
+    ("sampled_control", ("--sample-frozen-policy", "--no-thermoregulation")),
 )
 
 METRICS = (
@@ -63,8 +64,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--propulsion-cost", type=float, default=0.02,
                         help="predator energy per accepted world unit; zero disables")
     parser.add_argument("--output", type=Path, help="optional per-run CSV output; results resume and flush per run")
-    parser.add_argument("--variants", default=",".join(name for name, _ in VARIANTS),
-                        help="comma-separated subset: baseline,learning_only,thermoregulation_only,combined")
+    parser.add_argument("--variants", default=",".join(name for name, _ in VARIANTS if name != "sampled_control"),
+                        help="comma-separated subset: baseline,learning_only,thermoregulation_only,combined,sampled_control")
     return parser.parse_args()
 
 

@@ -18,11 +18,14 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	m_meat_grid(world_size, SPATIAL_CELL_SIZE),
 	m_food_spawn_timer(0),
 	m_config(std::move(config)),
-	m_rng(m_config.seed)
+	m_rng(m_config.seed),
+	m_plant_rng(m_config.seed ^ 0x91ac743bu)
 {
 	const std::size_t hardware_workers = std::max(1u, std::thread::hardware_concurrency());
 	const std::size_t workers = m_config.worker_count == 0 ? hardware_workers : m_config.worker_count;
 	m_thread_pool = std::make_unique<ThreadPool>(workers);
+	m_profiles_swapped = std::bernoulli_distribution(0.5)(m_plant_rng);
+	m_meals.reserve(m_config.max_agents);
 	m_agents.reserve(m_config.max_agents);
 	m_food.reserve(m_config.max_food);
 	if(!m_config.telemetry_path.empty())
@@ -30,10 +33,7 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 		m_telemetry_output = std::make_unique<std::ofstream>(m_config.telemetry_path);
 		if(!*m_telemetry_output)
 			throw std::runtime_error("Unable to open telemetry file: " + m_config.telemetry_path);
-		*m_telemetry_output << "tick,feeders,predators,vegetables,toxic_vegetables,meat,births,deaths,"
-		                       "vegetables_eaten,toxic_vegetables_eaten,food_decayed,predation_events,meat_eaten,mean_energy,mean_age,mean_autonomy,mean_energy_reward,mean_energy_advantage,predator_turn_radians,"
-		                       "mean_feeder_nearest_distance,grouped_feeder_fraction,grouped_feeders,feeder_group_radius,idle,roam,hunt,flee,rest,graze,explore,investigate,"
-		                       "brain_small,brain_medium,brain_large\n";
+		write_header();
 	}
 	// Initialize with a few agents and some food
 	spawn_initial_agents(initial_agents);
@@ -46,6 +46,9 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 void Simulation::tick() {
 	// Lock the data to prevent race conditions with rendering thread
 	std::lock_guard<std::mutex> lock(m_data_mutex);
+
+	if(m_config.reverse_profiles_after && m_tick_count == m_config.reverse_profiles_after)
+		m_profiles_swapped = !m_profiles_swapped;
 
 	// Interaction sounds survive until the following perception pass instead
 	// of being cleared before any agent can hear them.
@@ -146,6 +149,74 @@ void Simulation::rebuild_food_grids()
 }
 
 
+// The seeded permutation is private to the environment. Neither channel is
+// universally beneficial. The renderer's red/green labels never enter a brain.
+glm::vec2 Simulation::plant_visual(const Food& food) const
+{
+	if(food.m_food_type == MEAT) return glm::vec2(0);
+	const bool first = (food.m_food_type == VEGETABLE) != m_profiles_swapped;
+	return first ? glm::vec2(0.85f, 0.15f) : glm::vec2(0.15f, 0.85f);
+}
+
+glm::vec2 Simulation::plant_taste(const Food& food) const
+{
+	return plant_visual(food) + glm::vec2(food.variation, -food.variation);
+}
+
+glm::vec2 Simulation::plant_odor(const Food& food, float distance_sq) const
+{
+	const float range = m_config.scent_radius;
+	if(range <= 0 || distance_sq >= range * range) return glm::vec2(0);
+	// Odor contrast fades with distance. Quantization limits its precision.
+	const float contrast = 1.0f - 0.65f * std::sqrt(distance_sq) / range;
+	return glm::round(glm::mix(glm::vec2(0.5f), plant_taste(food), contrast) * 10.0f) / 10.0f;
+}
+
+void Simulation::observe_meals()
+{
+	if(!m_config.energy_reward_learning || m_config.observation_strength <= 0) return;
+	const float radius = std::min({m_config.observation_radius,
+		m_world_size * 0.5f, std::sqrt(Agent::FRIEND_DETECTION_RADIUS_SQ)});
+	if(radius <= 0) return;
+	const float plant_range = std::min(m_config.food_vision_radius, m_world_size * 0.5f);
+	if(plant_range <= 0) return;
+	for(Agent* observer : m_feeder_scratch)
+	{
+		if(observer->isDead()) continue;
+		const glm::vec3 position(observer->m_transform[3]);
+		// Select the nearest visible diners, with stable index tie-breaking.
+		// One last bite per neighbour prevents a whole patch dominating a tick.
+		using Candidate = std::pair<float, std::size_t>;
+		std::array<Candidate, 3> nearest;
+		nearest.fill({radius * radius, m_agents.size()});
+		m_feeder_grid.visit(position, radius, [&](std::size_t i) {
+			if(&m_agents[i] == observer || !m_meals[i].occurred) return;
+			const auto offset = glm::vec3(m_agents[i].m_transform[3]) - position;
+			const float distance_sq = glm::length2(offset);
+			if(distance_sq >= radius * radius || !observer->sees(offset)) return;
+			const auto plant_offset = m_food[m_meals[i].food_index].position - position;
+			const float plant_sq = glm::length2(plant_offset);
+			if(plant_sq >= plant_range * plant_range || !observer->sees(plant_offset)
+				|| m_config.scent_radius <= 0 || plant_sq >= m_config.scent_radius * m_config.scent_radius) return;
+			Candidate current{distance_sq, i};
+			for(auto& slot : nearest)
+			{
+				if(current == slot) break;
+				if(current < slot) std::swap(current, slot);
+			}
+		});
+		for(const auto& candidate : nearest)
+		{
+			if(candidate.second == m_agents.size()) break;
+			const auto& meal = m_meals[candidate.second];
+			const auto& food = m_food[meal.food_index];
+			observer->food_policy.witness(plant_odor(food, glm::distance2(food.position, position)),
+				meal.outcome, m_config.energy_reward_learning_rate * m_config.observation_strength);
+			++m_witnessed;
+		}
+	}
+}
+
 void Simulation::handle_agent_interactions()
 {
 	// Use a boolean vector for efficient O(1) lookup of eaten food.
@@ -167,23 +238,39 @@ void Simulation::handle_agent_interactions()
 	}
 
 	// --- Phase 1: Feeders eat either kind of vegetation ---
-	// This is handled first as it's a simple, non-conflicting action. Both plant
-	// types have identical detection/eating rules; only their energy result differs.
+	m_meals.assign(m_agents.size(), Meal{});
+	const auto eaten_before = m_total_vegetables_eaten;
 	// Eating radius is 1 unit, far below the grid cell size, so each feeder
 	// only inspects its own cell (plus a boundary ring).
 	const float eat_radius = sqrt(MIN_DIST_TO_EAT_SQ);
 	for (auto* feeder : feeders) {
 		glm::vec3 agent_pos = glm::vec3(feeder->m_transform[3]);
 		m_vegetable_grid.visit(agent_pos, eat_radius, [&](size_t i) {
-			if (food_eaten[i]) return;
+			if (feeder->isDead() || food_eaten[i]) return;
 
 			if (glm::distance2(agent_pos, m_food[i].position) < MIN_DIST_TO_EAT_SQ) {
+				const auto taste = plant_taste(m_food[i]);
+				if(!feeder->accepts_plant(taste))
+				{
+					++m_declined;
+					if(m_food[i].m_food_type == TOXIC_VEGETABLE) ++m_toxic_declined;
+					return;
+				}
+				const float before = feeder->m_energy;
 				if(m_food[i].m_food_type == FoodType::TOXIC_VEGETABLE)
 				{
 					feeder->m_energy -= m_config.toxic_vegetation_energy_penalty;
 					++m_total_toxic_vegetables_eaten;
 				}
 				else feeder->consume_food_energy(m_config.vegetation_energy_gain);
+				// Use only the realized energy change, including excess costs.
+				if(m_config.energy_reward_learning)
+				{
+					const float outcome = std::clamp((feeder->m_energy - before)
+						/ std::max(m_config.energy_reward_normalization, 1e-6f), -1.0f, 1.0f);
+					feeder->food_policy.taste(taste, outcome, m_config.energy_reward_learning_rate);
+					m_meals[static_cast<std::size_t>(feeder - m_agents.data())] = {i, outcome, true};
+				}
 				++m_total_vegetables_eaten;
 				++m_vegetables_eaten_since_balance;
 				food_eaten[i] = true;
@@ -192,10 +279,14 @@ void Simulation::handle_agent_interactions()
 		});
 	}
 
+	if(m_total_vegetables_eaten != eaten_before) observe_meals();
+
 	// --- Phase 2: Predators act based on a strict priority list ---
 	// For each predator, we check for prey in a specific order. If an action is taken,
 	// we move to the next predator. This correctly models the priority.
 	for (auto* predator : predators) {
+		// Earlier predators can kill a later actor in this serial phase.
+		if(predator->isDead()) continue;
 		glm::vec3 predator_pos = glm::vec3(predator->m_transform[3]);
 		bool action_taken = false;
 
@@ -333,7 +424,14 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 		}
 
 		if(agent.canReproduce() && (m_agents.size() + m_offspring_scratch.size() < m_config.max_agents))
-			m_offspring_scratch.push_back(agent.reproduce());
+		{
+			auto& child = m_offspring_scratch.emplace_back(agent.reproduce());
+			// Keep the first perception, velocity and movement pose consistent.
+			const glm::vec3 limit(m_world_size * 0.5f);
+			child.m_transform[3] = glm::vec4(glm::clamp(glm::vec3(child.m_transform[3]), -limit, limit), 1.0f);
+			child.m_prev_transform = child.m_transform;
+			child.m_brain.set_state(child.m_transform);
+		}
 		// Compact in place. Reserved capacity is retained even when no agent
 		// dies, avoiding a full vector replacement and needless pointer churn.
 		if(survivor_count != read_index) m_agents[survivor_count] = std::move(agent);
@@ -397,7 +495,9 @@ void Simulation::spawn_food(size_t count, float food_area_scale, FoodType type, 
 				pos.z = std::clamp(pos.z, -half_world_size, half_world_size);
 			}
 		}
-		m_food.push_back({item_type, pos});
+		const float variation = is_vegetation
+			? std::uniform_real_distribution<float>(-0.08f, 0.08f)(m_plant_rng) : 0.0f;
+		m_food.push_back({item_type, pos, 0, variation});
 	}
 }
 
@@ -484,7 +584,7 @@ void Simulation::train_movement_brains()
 		MovementBatch& batch = m_movement_batches[tier];
 		batch.agents.push_back(&agent);
 		batch.brains.push_back(&agent.m_brain);
-		batch.commands.push_back(&agent.m_perception);
+		batch.commands.push_back(&agent.movement_input());
 		batch.targets.push_back(&agent.movement_target());
 	}
 
@@ -574,6 +674,10 @@ EcologyStats Simulation::ecology_stats() const
 {
 	EcologyStats stats;
 	stats.tick = m_tick_count;
+	stats.declined = m_declined;
+	stats.toxic_declined = m_toxic_declined;
+	stats.witnessed = m_witnessed;
+	stats.profiles_swapped = m_profiles_swapped;
 	stats.total_births = m_total_births;
 	stats.total_deaths = m_total_deaths;
 	stats.total_vegetables_eaten = m_total_vegetables_eaten;
@@ -689,11 +793,45 @@ void Simulation::publish_render_snapshot()
 	m_render_snapshot.store(std::move(published));
 }
 
-void Simulation::write_telemetry()
+void Simulation::write_header()
+{
+	*m_telemetry_output << "tick,feeders,predators,vegetables,toxic_vegetables,meat,births,deaths,"
+		                       "vegetables_eaten,toxic_vegetables_eaten,food_decayed,predation_events,meat_eaten,mean_energy,mean_age,mean_autonomy,mean_energy_reward,mean_energy_advantage,predator_turn_radians,"
+		                       "mean_feeder_nearest_distance,grouped_feeder_fraction,grouped_feeders,feeder_group_radius,idle,roam,hunt,flee,rest,graze,explore,investigate,"
+		                       "brain_small,brain_medium,brain_large";
+	if(m_history)
+		*m_telemetry_output << ",seed,energy_learning,group_saving,toxic_probability,food_lifetime_ticks"
+			<< ",opponent_vision_radius,food_vision_radius,scent_radius,hearing_radius";
+	*m_telemetry_output << ",declined,toxic_declined,witnessed,profiles_swapped,observation_strength,reverse_profiles_after\n";
+}
+
+bool Simulation::start_history(const std::string& path)
+{
+	if(m_telemetry_output || path.empty()) return false;
+	auto file = std::make_unique<std::ofstream>(path, std::ios::noreplace);
+	if(!*file) return false;
+	m_config.telemetry_path = path;
+	m_telemetry_output = std::move(file);
+	m_history = true;
+	write_header();
+	write_telemetry(true);
+	return bool(m_telemetry_output);
+}
+
+void Simulation::finish_history()
+{
+	if(!m_history) return;
+	if(m_tick_count % std::max<std::size_t>(1, m_config.telemetry_interval_ticks))
+		write_telemetry(true);
+	m_telemetry_output.reset();
+	m_history = false;
+}
+
+void Simulation::write_telemetry(const bool force)
 {
 	if(!m_telemetry_output) return;
 	const std::size_t interval = std::max<std::size_t>(1, m_config.telemetry_interval_ticks);
-	if(m_tick_count % interval != 0) return;
+	if(!force && m_tick_count % interval != 0) return;
 	const EcologyStats stats = ecology_stats();
 	*m_telemetry_output << stats.tick << ',' << stats.feeders << ',' << stats.predators << ','
 		<< stats.vegetables << ',' << stats.toxic_vegetables << ',' << stats.meat << ',' << stats.total_births << ','
@@ -706,7 +844,15 @@ void Simulation::write_telemetry()
 	for(const std::size_t count : stats.state_counts) *m_telemetry_output << ',' << count;
 	for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
 		*m_telemetry_output << ',' << stats.brain_tier_counts[tier];
-	*m_telemetry_output << '\n';
+	if(m_history)
+		*m_telemetry_output << ',' << m_config.seed << ',' << m_config.energy_reward_learning
+			<< ',' << m_config.feeder_group_max_energy_saving << ',' << m_config.toxic_vegetation_probability
+			<< ',' << m_config.food_lifetime_ticks
+			<< ',' << m_config.opponent_vision_radius << ',' << m_config.food_vision_radius
+			<< ',' << m_config.scent_radius << ',' << m_config.hearing_radius;
+	*m_telemetry_output << ',' << m_declined << ',' << m_toxic_declined << ',' << m_witnessed
+		<< ',' << m_profiles_swapped << ',' << m_config.observation_strength
+		<< ',' << m_config.reverse_profiles_after << '\n';
 	m_telemetry_output->flush();
 	if(!*m_telemetry_output)
 	{
@@ -769,6 +915,7 @@ state_checksum::type Simulation::state_checksum() const
 		::state_checksum::add(hash, food.position.y);
 		::state_checksum::add(hash, food.position.z);
 		::state_checksum::add(hash, food.age_ticks);
+		::state_checksum::add(hash, food.variation);
 	}
 	for(const auto* sounds : {&m_sound_events, &m_audible_sound_events})
 	{
@@ -781,6 +928,10 @@ state_checksum::type Simulation::state_checksum() const
 			::state_checksum::add(hash, sound.intensity);
 		}
 	}
+	::state_checksum::add(hash, m_declined);
+	::state_checksum::add(hash, m_toxic_declined);
+	::state_checksum::add(hash, m_witnessed);
+	::state_checksum::add(hash, static_cast<std::uint64_t>(m_profiles_swapped));
 	::state_checksum::add(hash, m_food_spawn_timer);
 	::state_checksum::add(hash, m_tick_count);
 	::state_checksum::add(hash, m_total_births);

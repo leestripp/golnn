@@ -61,6 +61,10 @@ public:
 	float get_loss_mse(const vector<float>& predicted, const vector<float>& expected);
 
 	void reset_state();
+	// Carry memory across ticks while truncating the gradient at the tick boundary.
+	const vector<float>& advance_state(const vector<float>& input);
+	void credit_last_action(const vector<float>& input, size_t action, float advantage);
+	void clear_gradients();
 	state_checksum::type checksum() const;
 
 	// Utils.

@@ -153,7 +153,7 @@ TEST_CASE(vegetation_energy_outcomes_become_generic_rewards)
 	}
 }
 
-TEST_CASE(safe_and_toxic_vegetation_are_sensorially_identical)
+TEST_CASE(plant_traits_differ_but_teacher_targets_match)
 {
 	SimulationConfig config;
 	config.seed = 93;
@@ -173,7 +173,12 @@ TEST_CASE(safe_and_toxic_vegetation_are_sensorially_identical)
 	safe.m_agents.front().update(safe);
 	toxic.m_agents.front().update(toxic);
 
-	CHECK(safe.m_agents.front().m_perception == toxic.m_agents.front().m_perception);
+	const auto& a = safe.m_agents.front();
+	const auto& b = toxic.m_agents.front();
+	CHECK(a.m_perception[perception::PLANT_VISUAL] != b.m_perception[perception::PLANT_VISUAL]);
+	CHECK(a.m_perception[perception::PLANT_ODOR] != b.m_perception[perception::PLANT_ODOR]);
+	CHECK(a.m_state_input_scratch[perception::STATE_PLANT_VISUAL] != b.m_state_input_scratch[perception::STATE_PLANT_VISUAL]);
+	CHECK(a.m_state == b.m_state);
 	CHECK(safe.m_agents.front().movement_target() == toxic.m_agents.front().movement_target());
 }
 
@@ -326,7 +331,7 @@ TEST_CASE(shared_propulsion_charges_actual_displacement_for_both_agent_types)
 	costly_config.movement_energy_cost_per_unit = 1.0f;
 	Simulation free_sim(0, 0, 100.0f, free_config);
 	Simulation costly_sim(0, 0, 100.0f, costly_config);
-	const ls3DRNN predator_brain(3, {5}, 9);
+	const ls3DRNN predator_brain(Agent::PERCEPTION_VECTOR_SIZE, {5}, 9);
 	free_sim.m_agents.emplace_back(predator_brain, glm::mat4(1.0f), Agent::AgentType::PREDATOR, 0.01f, 100.0f, 3, 7, BrainTier::CUSTOM);
 	costly_sim.m_agents.emplace_back(predator_brain, glm::mat4(1.0f), Agent::AgentType::PREDATOR, 0.01f, 100.0f, 3, 7, BrainTier::CUSTOM);
 	free_sim.tick();
@@ -345,7 +350,7 @@ TEST_CASE(shared_propulsion_charges_actual_displacement_for_both_agent_types)
 	feeder_costly_config.movement_energy_cost_per_unit = 1.0f;
 	Simulation feeder_free(0, 0, 100.0f, feeder_free_config);
 	Simulation feeder_costly(0, 0, 100.0f, feeder_costly_config);
-	const ls3DRNN feeder_brain(3, {5}, 11);
+	const ls3DRNN feeder_brain(Agent::PERCEPTION_VECTOR_SIZE, {5}, 11);
 	feeder_free.m_agents.emplace_back(feeder_brain, glm::mat4(1.0f), Agent::AgentType::FEEDER, 0.01f, 100.0f, 3, 13, BrainTier::CUSTOM);
 	feeder_costly.m_agents.emplace_back(feeder_brain, glm::mat4(1.0f), Agent::AgentType::FEEDER, 0.01f, 100.0f, 3, 13, BrainTier::CUSTOM);
 	feeder_free.tick();
@@ -356,6 +361,187 @@ TEST_CASE(shared_propulsion_charges_actual_displacement_for_both_agent_types)
 		glm::vec3(feeder_costly.m_agents[0].m_transform[3])) < 1e-6f);
 	CHECK_NEAR(feeder_free.m_agents[0].m_energy - feeder_costly.m_agents[0].m_energy,
 		feeder_distance, 1e-5f);
+}
+
+TEST_CASE(lethal_attack_prevents_a_later_counterattack)
+{
+	SimulationConfig config;
+	config.seed = 123;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 1.0f;
+	Simulation sim(2, 0, 0.1f, config);
+	sim.m_agents[0].m_energy = 50;
+	sim.m_agents[1].m_energy = 3;
+	sim.tick();
+	CHECK(sim.ecology_stats().total_predation_events == 1);
+	CHECK(sim.m_agents.size() == 1);
+	CHECK(sim.m_agents.front().m_energy > 54);
+}
+
+TEST_CASE(newborns_start_inside_the_world_with_synchronized_poses)
+{
+	SimulationConfig config;
+	config.seed = 124;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 0.0f;
+	Simulation sim(1, 0, 0.1f, config);
+	sim.m_agents.front().m_energy = 150;
+	sim.tick();
+	CHECK(sim.m_agents.size() == 2);
+	const auto& child = sim.m_agents.back();
+	for(int axis = 0; axis < 3; ++axis)
+		CHECK(std::abs(child.m_transform[3][axis]) <= 0.05f);
+	CHECK(child.m_prev_transform == child.m_transform);
+	CHECK(child.m_brain.get_state() == child.m_transform);
+}
+
+TEST_CASE(gui_history_records_start_interval_and_final_partial_interval)
+{
+	const auto path = std::filesystem::temp_directory_path() /
+		("golnn-history-" + std::to_string(std::random_device{}()) + ".csv");
+	SimulationConfig config;
+	config.seed = 123;
+	config.worker_count = 1;
+	config.telemetry_interval_ticks = 2;
+	Simulation sim(2, 0, 100, config);
+	CHECK(sim.start_history(path.string()));
+	sim.tick();
+	sim.tick();
+	sim.set_energy_reward_learning(false);
+	sim.tick();
+	sim.finish_history();
+	CHECK(!sim.start_history(path.string()));
+	std::ifstream input(path);
+	std::string line;
+	CHECK(std::getline(input, line) && line.contains(",seed,energy_learning,"));
+	CHECK(std::getline(input, line) && line.starts_with("0,") && line.contains(",123,1,"));
+	CHECK(std::getline(input, line) && line.starts_with("2,"));
+	CHECK(std::getline(input, line) && line.starts_with("3,") && line.contains(",123,0,"));
+	CHECK(line.contains(",15,25,12,20,"));
+	CHECK(!std::getline(input, line));
+	std::filesystem::remove(path);
+}
+
+TEST_CASE(taste_and_observation_learn_bidirectionally_and_can_reverse)
+{
+	const glm::vec2 a(0.85f, 0.15f), b(0.15f, 0.85f);
+	FoodPolicy learner, observer;
+	CHECK_NEAR(learner.probability(a), 0.5f, 1e-6f);
+	learner.taste(a, 1, 0.25f);
+	observer.witness(a, 1, 0.025f);
+	for(int i = 0; i < 30; ++i) observer.advance(true);
+	CHECK(observer.probability(a) > 0.5f);
+	CHECK(observer.probability(a) < learner.probability(a));
+	const float settled = observer.probability(a);
+	observer.advance(true);
+	CHECK(observer.probability(a) == settled);
+	for(int i = 0; i < 30; ++i)
+	{
+		learner.taste(a, 1, 0.25f);
+		learner.taste(b, -0.5f, 0.25f);
+	}
+	CHECK(learner.probability(a) > learner.probability(b));
+	for(int i = 0; i < 30; ++i)
+	{
+		learner.taste(a, -0.5f, 0.25f);
+		learner.taste(b, 1, 0.25f);
+	}
+	CHECK(learner.probability(a) < learner.probability(b));
+}
+
+TEST_CASE(reversal_swaps_cues_only_after_the_scheduled_tick)
+{
+	SimulationConfig config;
+	config.seed = 21;
+	config.worker_count = 1;
+	config.reverse_profiles_after = 2;
+	Simulation sim(0, 0, 100, config);
+	Food plant{VEGETABLE, glm::vec3(0), 0, 0.04f};
+	const auto original = sim.plant_visual(plant);
+	CHECK(sim.plant_taste(plant) != original);
+	CHECK(sim.plant_odor(plant, 144) == glm::vec2(0));
+	CHECK(sim.plant_odor(plant, 25) != sim.plant_taste(plant));
+	sim.tick();
+	sim.tick();
+	CHECK(sim.plant_visual(plant) == original);
+	sim.tick();
+	CHECK(sim.plant_visual(plant) != original);
+	sim.tick();
+	CHECK(sim.plant_visual(plant) != original);
+}
+
+TEST_CASE(only_visible_nearby_diners_teach_without_transferring_energy)
+{
+	for(const auto type : {VEGETABLE, TOXIC_VEGETABLE})
+	for(const float distance : {5.0f, -5.0f, 15.0f})
+	for(const bool social : {true, false})
+	{
+		SimulationConfig config;
+		config.seed = 321;
+		config.worker_count = 1;
+		config.observation_strength = social ? 0.1f : 0.0f;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		config.food_spawn_amount = 0;
+		config.movement_energy_cost_per_unit = 0;
+		config.vegetation_energy_gain = 2;
+		Simulation sim(0, 0, 100, config);
+		for(float z : {0.0f, distance})
+		{
+			glm::mat4 pose(1);
+			pose[3].z = z;
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {4}, 7), pose,
+				Agent::AgentType::FEEDER, 0.01f, 50, 4, 17);
+		}
+		const Food plant{type, glm::vec3(0, 0, distance)};
+		// Repeated contact permits a stochastic refusal on any individual offer.
+		for(int i = 0; i < 24; ++i) sim.m_food.push_back(plant);
+		sim.tick();
+		const auto stats = sim.ecology_stats();
+		CHECK(stats.total_vegetables_eaten > 0);
+		const bool observed = social && distance == 5;
+		CHECK(stats.witnessed == (observed ? 1u : 0u));
+		auto& watcher = sim.m_agents.front();
+		CHECK_NEAR(watcher.m_energy, 49.98f, 1e-4f);
+		for(int i = 0; i < 30; ++i) watcher.food_policy.advance(true);
+		const float p = watcher.food_policy.probability(sim.plant_taste(plant));
+		if(!observed) CHECK_NEAR(p, 0.5f, 1e-6f);
+		else if(type == TOXIC_VEGETABLE) CHECK(p < 0.5f);
+		else CHECK(p > 0.5f);
+	}
+}
+
+TEST_CASE(only_three_nearest_visible_meals_affect_the_observer)
+{
+	const auto preference = [](bool fourth, bool enabled) {
+		SimulationConfig config;
+		config.seed = 321;
+		config.worker_count = 1;
+		config.energy_reward_learning = enabled;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		config.vegetation_energy_gain = 2;
+		config.toxic_vegetation_energy_penalty = 1;
+		Simulation sim(0, 0, 100, config);
+		// Insert the furthest diner first, so visit order cannot select it.
+		for(int i = fourth ? 4 : 3; i >= 0; --i)
+		{
+			glm::mat4 pose(1);
+			pose[3].z = 2.0f * static_cast<float>(i);
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {4}, 7), pose,
+				Agent::AgentType::FEEDER, 0.01f, 50, 4, 17);
+			if(i == 0) continue;
+			for(int k = 0; k < 16; ++k)
+				sim.m_food.push_back({i == 4 ? TOXIC_VEGETABLE : VEGETABLE, pose[3]});
+		}
+		sim.tick();
+		if(fourth) CHECK(sim.ecology_stats().total_toxic_vegetables_eaten > 0);
+		auto& policy = sim.m_agents.back().food_policy;
+		for(int i = 0; i < 30; ++i) policy.advance(true);
+		return policy.probability(sim.plant_visual({VEGETABLE, glm::vec3(0)}));
+	};
+	const float three = preference(false, true);
+	CHECK(three > 0.5f);
+	CHECK_NEAR(preference(true, true), three, 1e-6f);
+	CHECK_NEAR(preference(true, false), 0.5f, 1e-6f);
 }
 
 TEST_MAIN

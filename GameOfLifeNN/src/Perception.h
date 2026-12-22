@@ -3,11 +3,10 @@
 
 #include <cstddef>
 
-// Perception layout v4. Channels 0-49 preserve v3; HUNGER is appended for both
-// agent types and reports normalized energy deficit relative to healthy reserve.
+// Layout v5 appends visual and olfactory plant traits to both input vectors.
 namespace perception
 {
-	inline constexpr std::size_t VERSION = 4;
+	inline constexpr std::size_t VERSION = 5;
 	inline constexpr std::size_t FOOD_DIRECTION = 0;
 	inline constexpr std::size_t FOOD_DISTANCE = 3;
 	inline constexpr std::size_t THREAT_DIRECTION = 4;
@@ -35,7 +34,9 @@ namespace perception
 	inline constexpr std::size_t GOAL_ALIGNMENT = 48;
 	inline constexpr std::size_t AUTONOMY = 49;
 	inline constexpr std::size_t HUNGER = 50;
-	inline constexpr std::size_t COUNT = 51;
+	inline constexpr std::size_t PLANT_VISUAL = 51; // two channels for nearest visible plant
+	inline constexpr std::size_t PLANT_ODOR = 53;   // two for strongest scent
+	inline constexpr std::size_t COUNT = 55;
 
 	// The state brain keeps its original 12 one-hot bins and adds six compact
 	// normalized context channels rather than copying the whole movement input.
@@ -47,7 +48,9 @@ namespace perception
 	inline constexpr std::size_t STATE_SPEED = 16;
 	inline constexpr std::size_t STATE_AUTONOMY = 17;
 	inline constexpr std::size_t STATE_HUNGER = 18;
-	inline constexpr std::size_t STATE_INPUT_COUNT = 19;
+	inline constexpr std::size_t STATE_PLANT_VISUAL = 19;
+	inline constexpr std::size_t STATE_PLANT_ODOR = 21;
+	inline constexpr std::size_t STATE_INPUT_COUNT = 23;
 }
 
 #endif // PERCEPTION_H

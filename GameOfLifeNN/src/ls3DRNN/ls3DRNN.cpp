@@ -20,7 +20,10 @@
 class ls3DRNN_MLP_Private
 {
 public:
-	ls3DRNN_MLP_Private(size_t input_dim, size_t output_dim, const vector<size_t>& hidden_dims, std::mt19937& rng)
+	ls3DRNN_MLP_Private(size_t input_dim, size_t output_dim, const vector<size_t>& hidden_dims, std::mt19937& rng,
+		size_t command_dim) :
+		m_command_dim(command_dim), m_direct(output_dim * command_dim, 0.0f),
+		m_direct_gradients(output_dim * command_dim, 0.0f)
 	{
 		m_layer_dims.push_back(input_dim);
 		m_layer_dims.insert(m_layer_dims.end(), hidden_dims.begin(), hidden_dims.end());
@@ -55,6 +58,7 @@ public:
 
 	void clear_gradients()
 	{
+		fill(m_direct_gradients.begin(), m_direct_gradients.end(), 0.0f);
 		for (auto& layer_w_grad : m_accumulated_weight_gradients) {
 			fill(layer_w_grad.begin(), layer_w_grad.end(), 0.0f);
 		}
@@ -63,6 +67,12 @@ public:
 		}
 	}
 
+	// Zero-initialized linear residual from every command channel to every
+	// action. No initial steering bias or fixed directional mapping.
+	size_t m_command_dim;
+	vector<float> m_direct;
+	mutable vector<float> m_direct_gradients;
+	float m_position_scale = 1.0f;
 	vector<size_t> m_layer_dims;
 	vector<vector<float>> m_weights;                        // flat, row-major per layer
 	vector<vector<float>> m_biases;
@@ -76,6 +86,9 @@ public:
 	state_checksum::type checksum() const
 	{
 		auto hash = state_checksum::initial;
+		state_checksum::add(hash, std::span<const float>(m_direct));
+		state_checksum::add(hash, std::span<const float>(m_direct_gradients));
+		state_checksum::add(hash, m_position_scale);
 		state_checksum::add(hash, m_layer_dims.size());
 		for(const size_t dim : m_layer_dims) state_checksum::add(hash, dim);
 		for(size_t i = 0; i < m_weights.size(); ++i)
@@ -116,6 +129,9 @@ public:
 			const float* row = &weights[j * in_dim];
 			float z = biases[j];
 			for(size_t k = 0; k < in_dim; k++) z += row[k] * prev[k];
+			if(layer + 1 == layer_count)
+				for(size_t k = 0; k < m_command_dim; ++k)
+					z += m_direct[j * m_command_dim + k] * m_layer_inputs.front()[k];
 			// tanh on hidden layers only; output layer stays linear.
 			current[j] = (layer < layer_count - 1) ? tanh(z) : z;
 		}
@@ -160,6 +176,10 @@ public:
 			b_grads[j] += m_delta_z[j];
 			float* grad_row = &w_grads[j * in_dim];
 			const float dz = m_delta_z[j];
+			// Both supervised and Gaussian policy updates use this output delta.
+			if(layer == layer_count - 1)
+				for(size_t k = 0; k < m_command_dim; ++k)
+					m_direct_gradients[j * m_command_dim + k] += dz * m_layer_inputs.front()[k];
 			for(size_t k = 0; k < in_dim; ++k) grad_row[k] += dz * prev_activations[k];
 		}
 
@@ -207,6 +227,8 @@ public:
 		if (batch_size == 0) return;
 		m_forward_cache_valid = false; // weights are about to change
 		const float lr_per_sample = learning_rate / static_cast<float>(batch_size);
+		for(size_t i = 0; i < m_direct.size(); ++i)
+			m_direct[i] -= lr_per_sample * m_direct_gradients[i];
 
 		const size_t layer_count = m_weights.size();
 		for(size_t i = 0; i < layer_count; ++i)
@@ -234,6 +256,8 @@ public:
 		std::uniform_real_distribution<float> mutation_dist(-mutation_amount, mutation_amount);
 		std::uniform_real_distribution<float> chance_dist(0.0f, 1.0f);
 		auto random_mutation = [&]() { return mutation_dist(rng); };
+		for(float& weight : m_direct)
+			if(chance_dist(rng) < mutation_rate) weight += random_mutation();
 
 		const size_t layer_count = m_weights.size();
 		for (size_t i = 0; i < layer_count; ++i) {
@@ -257,14 +281,14 @@ ls3DRNN::ls3DRNN(size_t command_dim, const vector<size_t>& hidden_dims, std::uin
 {
 	std::mt19937 rng(random_seed);
 	const size_t total_input_dim = command_dim + STATE_DIM;
-	m_cell = make_unique<ls3DRNN_MLP_Private>(total_input_dim, MLP_OUTPUT_DIM, hidden_dims, rng);
+	m_cell = make_unique<ls3DRNN_MLP_Private>(total_input_dim, MLP_OUTPUT_DIM, hidden_dims, rng, command_dim);
 	reset();
 }
 
 ls3DRNN::ls3DRNN(size_t command_dim, const vector<size_t>& hidden_dims, std::mt19937& rng)
 {
 	const size_t total_input_dim = command_dim + STATE_DIM;
-	m_cell = make_unique<ls3DRNN_MLP_Private>(total_input_dim, MLP_OUTPUT_DIM, hidden_dims, rng);
+	m_cell = make_unique<ls3DRNN_MLP_Private>(total_input_dim, MLP_OUTPUT_DIM, hidden_dims, rng, command_dim);
 	reset();
 }
 
@@ -296,6 +320,18 @@ void ls3DRNN::prepare_mlp_input(const vector<float>& command, vector<float>& out
 	out.insert(out.end(), command.begin(), command.end());
 	const float* mat_ptr = glm::value_ptr(m_hidden_state);
 	out.insert(out.end(), mat_ptr, mat_ptr + STATE_DIM);
+	for(size_t axis = 0; axis < 3; ++axis)
+		out[command.size() + 12 + axis] *= m_cell->m_position_scale;
+}
+
+void ls3DRNN::set_position_scale(float scale)
+{
+	m_cell->m_position_scale = scale;
+}
+
+void ls3DRNN::clear_gradients()
+{
+	m_cell->clear_gradients();
 }
 
 // Public method for ls3DRNN that calls the internal MLP mutation

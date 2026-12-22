@@ -158,4 +158,20 @@ TEST_CASE(zero_policy_advantage_does_not_change_network)
 	CHECK(rnn.checksum() == before);
 }
 
+TEST_CASE(online_credit_matches_backprop_on_the_actual_last_transition)
+{
+	lsRNN online(2, 4, 2, Task::CLASSIFICATION, 41);
+	auto reference = online;
+	const vector<float> first{1, 0}, second{0, 1};
+	online.advance_state(first);
+	online.advance_state(second);
+	online.credit_last_action(second, 1, 1.0f);
+	reference.forward_pass(first);
+	const auto output = reference.forward_pass(second);
+	reference.backpropagate({second}, {output}, {{0, 1}});
+	online.apply_and_clear_gradients(0.1f, 1);
+	reference.apply_and_clear_gradients(0.1f, 1);
+	CHECK(online.checksum() == reference.checksum());
+}
+
 TEST_MAIN

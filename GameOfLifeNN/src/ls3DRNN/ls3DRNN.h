@@ -41,6 +41,8 @@ public:
 	// Manually sets the hidden state of the RNN. Essential for Teacher Forcing.
 	// param: new_state The new 4x4 matrix to use as the hidden state.
 	void set_state(const glm::mat4& new_state);
+	void set_position_scale(float scale);
+	void clear_gradients();
 	void mutate(float mutation_rate, float mutation_amount, std::mt19937& rng);
 	
 	vector<float> get_prediction(const vector<float>& command) const;

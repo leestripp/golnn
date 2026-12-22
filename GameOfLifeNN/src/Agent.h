@@ -12,6 +12,7 @@
 #include "StateChecksum.h"
 #include "BrainCatalog.h"
 #include "Perception.h"
+#include "FoodPolicy.h"
 
 // Forward declaration
 class Simulation;
@@ -49,6 +50,7 @@ public:
 	bool has_movement_teacher_target() const { return m_type != AgentType::PREDATOR; }
 	BrainTier brain_tier() const { return m_brain_tier; }
 	static constexpr float movement_rotation_weight() { return ROTATION_WEIGHT; }
+	const std::vector<float>& movement_input() const { return m_movement_input; }
 	const std::vector<float>& movement_target() const { return m_movement_target; }
 	
 	bool isDead() const;
@@ -56,6 +58,9 @@ public:
 	float hunger() const;
 	// Positive food energy beyond healthy reserve is wasted and penalized.
 	void consume_food_energy(float amount);
+	FoodPolicy food_policy;
+	bool accepts_plant(glm::vec2 taste);
+	bool sees(glm::vec3 offset) const;
 	bool canReproduce() const;
 	Agent reproduce();
 	
@@ -89,6 +94,7 @@ public:
 	static constexpr size_t NUM_FOOD_DISTANCE_BINS = 4;   // For food distance
 	static constexpr size_t STATE_BRAIN_INPUT_DIM = perception::STATE_INPUT_COUNT;
 	static constexpr size_t NUM_STATES = 8;
+	static constexpr float FRIEND_DETECTION_RADIUS_SQ = 100.0f;
 	// State brain hidden layer size is now randomized on creation
 	static constexpr size_t MIN_STATE_NEURONS = 4;
 	static constexpr size_t MAX_STATE_NEURONS = 32;
@@ -110,10 +116,15 @@ private:
 
 	// These are the target positions for the RNN inputs, updated each tick.
 	// They are set to zero if no target is available in the current state.
+	// The world origin is a valid observation.
+	bool m_found_food = false;
+	bool m_found_threat = false;
 	glm::vec3 m_food_pos;
 	glm::vec3 m_threat_pos;	   // Position of predator to flee from, or prey to hunt
 	BrainTier m_brain_tier;
 	bool m_movement_pending = false;
+	void prepare_movement_input(const Simulation& world);
+	std::vector<float> m_movement_input;
 	std::vector<float> m_movement_target;
 	
 	glm::vec3 m_base_color;	  // Base color determined by agent type
@@ -164,8 +175,7 @@ private:
 	static constexpr float SATIATION_RESERVE_MULTIPLIER = 1.5f;
 	static constexpr float OVEREATING_EXCESS_PENALTY = 0.25f;
 	
-	// State transition parameters
-	static constexpr float FRIEND_DETECTION_RADIUS_SQ = 100.0f; // units squared
+
 	
 	// New Sensor Parameters
 	static constexpr float BOUNDARY_THRESHOLD = 1.0f;
