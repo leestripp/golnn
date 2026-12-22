@@ -1,12 +1,20 @@
-# Predator energy-policy experiments
+# Predator energy-policy archive
 
-> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
+These studies predate the current motor controller, distinguishable plant profiles and observational food learning. The settings below describe their own builds. The v0.10.1 executable cannot recreate the earlier mechanics using these flags alone. See the [current experiment guide](../README.md) and the [untouched stock run](../food-learning/stock-1073256351.md).
 
+| Study | Runs | Recorded outcome |
+|---|---:|---|
+| [Original continuous policy](analysis-15000.md) | 120 | All three brain tiers ended extinct |
+| [Rotation and propulsion](analysis-propulsion-15000.md) | 40 | Turning changed and all runs ended extinct |
+| [Shared hunger and satiation](analysis-hunger-15000.md) | 40 | All runs ended extinct. Paired food-outcome intervals included zero. |
 
-These results belong to the **continuous predator energy-policy** mechanics. Do not mix
-them with earlier runs in which a supervised teacher pointed predators at prey or meat.
+These results also differ from earlier experiments with a supervised predator pursuit teacher. Do not combine matrices across versions or resume an old CSV with a new binary.
 
-## Protocol
+## Earlier supervised pursuit comparison
+
+Before the continuous policy, an 80-run comparison used 20 seeds, four variants and 3,000 ticks. The combined group differed from baseline by −0.146 world units in nearest-feeder distance, −0.57 percentage points in grouped feeders and +1.34 percentage points in toxic consumption. Exploratory paired 95% intervals included zero. The short experiment used pursuit supervision and earlier plant sensing, so it cannot measure current hunting or plant discrimination. The summary is retained from the [v0.10.1 release notes](https://gitlab.com/leestripp/golnn/-/blob/v0.10.1/Readme.md).
+
+## Original continuous-policy protocol
 
 - 15,000 ticks; 300 initial agents; 200 initial food; world size 100.
 - Small, medium, and large standardized brain tiers.
@@ -21,18 +29,20 @@ This baseline/combined comparison includes both energy learning and thermoregula
 it estimates their combined effect, not an isolated predator-learning effect. The runner
 also supports `learning_only` and `thermoregulation_only` for a factorial follow-up.
 
-## Reproduce
+## Original command for the historical build
+
+The example uses a separate output location to protect the historical data.
 
 ```bash
 for tier in small medium large; do
   python3 tools/ab_experiment.py \
     --ticks 15000 --seeds 20 --workers 12 --brain-tier "$tier" \
     --variants baseline,combined \
-    --output "experiments/predator-policy/${tier}-baseline-combined-15000.csv"
+    --output "build/historical-recheck/${tier}-baseline-combined-15000.csv"
 done
 ```
 
-## Results
+## Original matrix results
 
 Full means, standard deviations, and paired exploratory confidence intervals are in
 [`analysis-15000.md`](analysis-15000.md).
@@ -82,11 +92,10 @@ are exactly zero because both variants have no survivors in every seed.
 
 Before resuming the matrix, an integration test placed a deterministic predator and feeder
 together and produced an actual +5 predation transfer. On the next tick the measured energy
-outcome was +4.95 after metabolism, giving the expected +0.099 normalized reward. The test
+outcome was +4.95 after metabolism, giving the expected +0.099 normalized reward. This earlier build used a different metabolic cost from v5. The test
 verified a non-zero gradient for the previously sampled predator movement action. The
 matched no-learning control left the movement brain checksum exactly unchanged. Together
-with the standalone positive/negative gradient-sign test, this rules out a disconnected or
-sign-reversed reward path as the explanation for the population results.
+with the standalone positive/negative gradient-sign test, this verified the update direction for the tested case. It did not establish that the policy learned sustained pursuit.
 
 ## Rotation and propulsion follow-up
 
@@ -94,7 +103,7 @@ The 20,000-sample quaternion check exposed the zero-centered normalization probl
 
 ## Frozen shared-hunger follow-up
 
-Post-hoc food-value, food-floor, flee-radius, reproduction, and attack-cooldown pilots are not valid evidence and were removed. The next independent experiment restores original 5-for-5 predation, 50-energy meat/vegetation, original regrowth/flee/reproduction rules, and shared 0.02 basal plus 0.02/unit propulsion. Both feeders and predators receive normalized hunger in movement and state inputs. Healthy reserve is 1.5 times reproduction energy; surplus is wasted and costs 25% of the excess. There is no hard eating gate or timer. Output: `small-hunger-15000.csv`. The full matrix completed 40 runs; all ended extinct and food-outcome paired intervals included zero. See `analysis-hunger-15000.md`. The negative result is retained without model changes.
+Post-hoc food-value, food-floor, flee-radius, reproduction, and attack-cooldown pilots are not valid evidence and were removed. The subsequent independent experiment restored original 5-for-5 predation, 50-energy meat/vegetation, original regrowth/flee/reproduction rules, and shared 0.02 basal plus 0.02/unit propulsion. Both feeders and predators received normalized hunger in movement and state inputs. Healthy reserve is 1.5 times reproduction energy; surplus is wasted and costs 25% of the excess. This build had automatic feeding on contact. Output: `small-hunger-15000.csv`. The full matrix completed 40 runs; all ended extinct and food-outcome paired intervals included zero. See `analysis-hunger-15000.md`. The reported results retain the frozen settings.
 
 ## Large-tier outcome and overall conclusion
 

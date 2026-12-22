@@ -34,9 +34,20 @@ namespace
 		bool observations = true;
 		std::size_t reverse_after = 0;
 		float toxic_probability = 0.25f;
+		bool flat_metabolism = false;
+		bool equal_basal_cost = false;
+		bool one_step_credit = false;
+		std::size_t teacher_ticks = SimulationConfig{}.state_teacher_ticks;
+		std::size_t ramp_ticks = SimulationConfig{}.state_autonomy_ramp_ticks;
 		float propulsion_cost = 0.02f;
 		std::size_t food_lifetime = 1800;
 		std::string telemetry_path;
+		bool mixed_brains = false;
+		bool spread_food = false;
+		bool linear_inertia = true;
+		bool teachers = true;
+		VisualMotionMode motion = VisualMotionMode::OFF;
+		VisualMotionMode opponent = VisualMotionMode::OFF;
 		BrainTier brain_tier = BrainTier::SMALL;
 		bool use_batched_brains = true;
 	};
@@ -95,10 +106,32 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large] [--scalar-brains] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
 				std::exit(0);
 			}
-			if(arg == "--scalar-brains")
+			if(arg == "--equal-basal-cost") options.equal_basal_cost = true;
+			else if(arg == "--flat-metabolism") options.flat_metabolism = true;
+			else if(arg == "--no-teachers") options.teachers = false;
+			else if(arg == "--instant-translation") options.linear_inertia = false;
+			else if(arg == "--spread-food") options.spread_food = true;
+			else if(arg == "--visual-motion" || arg == "--opponent-motion")
+			{
+				auto& mode = arg == "--visual-motion" ? options.motion : options.opponent;
+				if(++i >= argc) throw std::invalid_argument("Missing motion mode");
+				const std::string_view value(argv[i]);
+				if(value == "off") mode = VisualMotionMode::OFF;
+				else if(value == "explore") mode = VisualMotionMode::EXPLORE;
+				else if(value == "learn") mode = VisualMotionMode::LEARN;
+				else throw std::invalid_argument("Unknown visual motion mode");
+			}
+			else if(arg == "--one-step-credit") options.one_step_credit = true;
+			else if(arg == "--teacher-ticks" || arg == "--ramp-ticks")
+			{
+				if(++i >= argc || argv[i][0] == '-') throw std::invalid_argument("expected nonnegative tick count");
+				if(arg == "--teacher-ticks") options.teacher_ticks = parse_size_allow_zero(argv[i], "teacher ticks");
+				else options.ramp_ticks = parse_size(argv[i], "ramp ticks");
+			}
+			else if(arg == "--scalar-brains")
 			{
 				options.use_batched_brains = false;
 			}
@@ -121,7 +154,8 @@ namespace
 			{
 				if(++i >= argc) throw std::invalid_argument("--brain-tier requires a value");
 				const std::string_view value(argv[i]);
-				if(value == "small") options.brain_tier = BrainTier::SMALL;
+				options.mixed_brains = value == "mixed";
+				if(options.mixed_brains || value == "small") options.brain_tier = BrainTier::SMALL;
 				else if(value == "medium") options.brain_tier = BrainTier::MEDIUM;
 				else if(value == "large") options.brain_tier = BrainTier::LARGE;
 				else throw std::invalid_argument("unknown brain tier: " + std::string(value));
@@ -177,9 +211,20 @@ namespace
 	{
 		SimulationConfig config;
 		config.seed = options.seed;
+		if(options.one_step_credit) config.energy_trace_decay = 0.0f;
+		config.state_teacher_ticks = options.teacher_ticks;
+		config.state_autonomy_ramp_ticks = options.ramp_ticks;
 		if(!options.observations) config.observation_strength = 0;
 		config.reverse_profiles_after = options.reverse_after;
 		config.worker_count = options.workers;
+		config.mixed_brains = options.mixed_brains;
+		config.teachers_enabled = options.teachers;
+		config.spread_initial_food = options.spread_food;
+		config.linear_inertia = options.linear_inertia;
+		config.visual_motion = options.motion;
+		config.opponent_motion = options.opponent;
+		if(options.teachers && (options.motion != VisualMotionMode::OFF || options.opponent != VisualMotionMode::OFF))
+			throw std::invalid_argument("Directional motion requires --no-teachers");
 		config.brain_tier = options.brain_tier;
 		config.use_batched_brains = options.use_batched_brains;
 		config.publish_render_snapshots = false;
@@ -188,6 +233,8 @@ namespace
 		config.sample_frozen_policy = options.sample_frozen_policy;
 		config.feeder_group_max_energy_saving = options.thermoregulation ? 0.15f : 0.0f;
 		config.toxic_vegetation_probability = options.toxic_probability;
+		if(options.equal_basal_cost) config.predator_basal_cost = 0.02f;
+		if(options.flat_metabolism) config.energy_per_extra_neuron = 0.0f;
 		config.movement_energy_cost_per_unit = options.propulsion_cost;
 		config.food_lifetime_ticks = options.food_lifetime;
 		config.telemetry_path = options.telemetry_path;
@@ -234,8 +281,14 @@ namespace
 		          << " rest=" << stats.state_counts[4]
 		          << " graze=" << stats.state_counts[5]
 		          << " explore=" << stats.state_counts[6]
-		          << " investigate=" << stats.state_counts[7]
-		          << " checksum=0x" << std::hex << checksum << std::dec << '\n';
+		          << " investigate=" << stats.state_counts[7];
+		for(const auto tier : {BrainTier::SMALL, BrainTier::MEDIUM, BrainTier::LARGE})
+		{
+			const auto index = static_cast<std::size_t>(tier);
+			std::cout << " feeder_" << brain_tier_name(tier) << '=' << stats.feeder_tiers[index]
+			          << " predator_" << brain_tier_name(tier) << '=' << stats.predator_tiers[index];
+		}
+		std::cout << " checksum=0x" << std::hex << checksum << std::dec << '\n';
 		return ms_per_tick;
 	}
 }
@@ -251,6 +304,12 @@ int main(int argc, char** argv)
 		          << " world=" << options.world
 		          << " samples=" << options.samples
 		          << " seed=" << options.seed
+		          << " one_step_credit=" << options.one_step_credit
+		          << " teachers=" << options.teachers << " spread_food=" << options.spread_food
+		          << " linear_inertia=" << options.linear_inertia
+		          << " opponent_motion=" << visual_motion_name(options.opponent)
+		          << " visual_motion=" << visual_motion_name(options.motion)
+		          << " teacher_ticks=" << options.teacher_ticks << " ramp_ticks=" << options.ramp_ticks
 		          << " sample_frozen_policy=" << options.sample_frozen_policy
 		          << " energy_learning=" << (options.energy_learning ? "on" : "off")
 		          << " thermoregulation=" << (options.thermoregulation ? "on" : "off")
@@ -258,7 +317,7 @@ int main(int argc, char** argv)
 		          << " observations=" << options.observations
 		          << " reverse_after=" << options.reverse_after
 		          << " food_lifetime=" << options.food_lifetime
-		          << " brain_tier=" << brain_tier_name(options.brain_tier)
+		          << " brain_tier=" << (options.mixed_brains ? "mixed" : brain_tier_name(options.brain_tier))
 		          << " batched=" << (options.use_batched_brains ? "yes" : "no") << '\n';
 
 		std::vector<double> times;

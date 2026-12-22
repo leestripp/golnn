@@ -27,6 +27,8 @@ VARIANTS = (
 METRICS = (
     "ms_per_tick",
     "final_agents",
+    "feeder_small", "feeder_medium", "feeder_large",
+    "predator_small", "predator_medium", "predator_large",
     "feeders",
     "predators",
     "meat",
@@ -56,11 +58,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--food", type=int, default=200)
     parser.add_argument("--world", type=float, default=100.0)
     parser.add_argument("--workers", type=int, default=12)
-    parser.add_argument("--brain-tier", choices=("small", "medium", "large"), default="small")
+    parser.add_argument("--brain-tier", choices=("small", "medium", "large", "mixed"), default="small")
     parser.add_argument("--seeds", type=int, default=5, help="number of matched seeds per variant")
     parser.add_argument("--seed-start", type=int, default=42)
     parser.add_argument("--toxic-probability", type=float, default=0.25)
     parser.add_argument("--food-lifetime", type=int, default=1800, help="ticks; zero disables decay")
+    parser.add_argument("--one-step-credit", action="store_true", help="Use historical one-tick credit")
+    parser.add_argument("--flat-metabolism", action="store_true", help="Disable extra brain upkeep")
     parser.add_argument("--propulsion-cost", type=float, default=0.02,
                         help="predator energy per accepted world unit; zero disables")
     parser.add_argument("--output", type=Path, help="optional per-run CSV output; results resume and flush per run")
@@ -86,6 +90,10 @@ def run_one(args: argparse.Namespace, variant: str, flags: tuple[str, ...], seed
         *flags,
     ]
     print(f"RUN {variant:22s} seed={seed}", flush=True)
+    if args.one_step_credit:
+        command.append("--one-step-credit")
+    if args.flat_metabolism:
+        command.append("--flat-metabolism")
     completed = subprocess.run(command, text=True, capture_output=True, check=False)
     if completed.returncode != 0:
         print(completed.stdout, file=sys.stderr)
@@ -93,8 +101,9 @@ def run_one(args: argparse.Namespace, variant: str, flags: tuple[str, ...], seed
         raise RuntimeError(f"benchmark failed for {variant} seed {seed}")
 
     values: dict[str, float | int | str] = {
-        "variant": variant, "seed": seed,
-        "propulsion_cost": args.propulsion_cost,
+        "variant": variant, "seed": seed, "brain_tier": args.brain_tier,
+        "propulsion_cost": args.propulsion_cost, "flat_metabolism": args.flat_metabolism,
+        "one_step_credit": args.one_step_credit,
     }
     result_lines = [line for line in completed.stdout.splitlines() if line.startswith("workers=")]
     if len(result_lines) != 1:
@@ -103,7 +112,8 @@ def run_one(args: argparse.Namespace, variant: str, flags: tuple[str, ...], seed
         if "=" not in token:
             continue
         key, raw_value = token.split("=", 1)
-        if key in {"sample", "final_agents", "final_food", "feeders", "predators", "vegetation",
+        if key in {"feeder_small", "feeder_medium", "feeder_large",
+                   "predator_small", "predator_medium", "predator_large", "sample", "final_agents", "final_food", "feeders", "predators", "vegetation",
                    "toxic_vegetation", "births", "deaths", "vegetation_eaten",
                    "toxic_vegetation_eaten", "food_decayed", "predation_events", "meat_eaten"}:
             values[key] = int(raw_value)
@@ -143,7 +153,7 @@ def main() -> int:
     selected_variants = [(name, flags) for name, flags in VARIANTS if name in requested_names]
     requested_keys = {(variant, seed) for variant, _ in selected_variants
                       for seed in range(args.seed_start, args.seed_start + args.seeds)}
-    fieldnames = ["variant", "seed", "propulsion_cost", *METRICS]
+    fieldnames = ["variant", "seed", "brain_tier", "propulsion_cost", "flat_metabolism", "one_step_credit", *METRICS]
     rows: list[dict[str, float | int | str]] = []
     output = None
     writer = None
@@ -157,6 +167,12 @@ def main() -> int:
                 for saved in reader:
                     key = (saved["variant"], int(saved["seed"]))
                     if key in requested_keys:
+                        if saved["brain_tier"] != args.brain_tier:
+                            raise ValueError("saved CSV uses a different brain tier")
+                        if saved["one_step_credit"] != str(args.one_step_credit):
+                            raise ValueError("saved CSV uses different credit settings")
+                        if saved["flat_metabolism"] != str(args.flat_metabolism):
+                            raise ValueError("saved CSV uses different brain upkeep settings")
                         if float(saved["propulsion_cost"]) != args.propulsion_cost:
                             raise ValueError("saved CSV uses different propulsion settings")
                         saved["seed"] = int(saved["seed"])

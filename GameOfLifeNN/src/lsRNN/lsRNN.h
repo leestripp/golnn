@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "StateChecksum.h"
+#include "PolicyTrace.h"
 
 using namespace std;
 
@@ -64,6 +65,9 @@ public:
 	// Carry memory across ticks while truncating the gradient at the tick boundary.
 	const vector<float>& advance_state(const vector<float>& input);
 	void credit_last_action(const vector<float>& input, size_t action, float advantage);
+	void credit_policy_trace(const vector<float>& input, size_t action, bool sampled,
+		float advantage, float decay);
+	void clear_policy_trace() { m_policy_trace.clear(); }
 	void clear_gradients();
 	state_checksum::type checksum() const;
 
@@ -129,6 +133,7 @@ private:
 	static constexpr size_t MAX_HISTORY = 1024; // steps; older entries are dropped
 
 	// Members for gradient accumulation (same flat layouts as the weights)
+	PolicyTrace m_policy_trace;
 	vector<float> m_dW_xh_acc;
 	vector<float> m_dW_hh_acc;
 	vector<float> m_dW_ho_acc;

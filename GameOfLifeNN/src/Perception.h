@@ -3,10 +3,10 @@
 
 #include <cstddef>
 
-// Layout v5 appends visual and olfactory plant traits to both input vectors.
+// Layout v6 adds observed meals and learned plant estimates to movement.
 namespace perception
 {
-	inline constexpr std::size_t VERSION = 5;
+	inline constexpr std::size_t VERSION = 6;
 	inline constexpr std::size_t FOOD_DIRECTION = 0;
 	inline constexpr std::size_t FOOD_DISTANCE = 3;
 	inline constexpr std::size_t THREAT_DIRECTION = 4;
@@ -36,7 +36,11 @@ namespace perception
 	inline constexpr std::size_t HUNGER = 50;
 	inline constexpr std::size_t PLANT_VISUAL = 51; // two channels for nearest visible plant
 	inline constexpr std::size_t PLANT_ODOR = 53;   // two for strongest scent
-	inline constexpr std::size_t COUNT = 55;
+	inline constexpr std::size_t MEAL_OFFSET = 55; // xyz relative to the observer
+	inline constexpr std::size_t MEAL_OUTCOME = 58;
+	inline constexpr std::size_t VISUAL_ESTIMATE = 59;
+	inline constexpr std::size_t ODOR_ESTIMATE = 60;
+	inline constexpr std::size_t COUNT = 61;
 
 	// The state brain keeps its original 12 one-hot bins and adds six compact
 	// normalized context channels rather than copying the whole movement input.

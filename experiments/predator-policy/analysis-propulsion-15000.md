@@ -1,7 +1,6 @@
 # Identity-anchored predator rotation and propulsion: 15,000-tick results
 
-> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
-
+> **Historical study.** This report describes an earlier simulation. Its settings, schema and results belong to the [predator archive](README.md). For the current model and run commands, see the [experiment guide](../README.md). Keep these results separate from the v5 stock run.
 
 ## Protocol and mechanical changes
 
@@ -62,4 +61,4 @@ cannot acquire enough food-outcome experience, not a proven sole cause.
 
 ## Subsequent post-hoc pilots rejected
 
-Food-value, food-floor, flee-radius, reproduction, and attack-cooldown changes made after seeing these outcomes were post-hoc tuning, not controlled evidence. Their outputs were removed. The independent `small-hunger-15000.csv` matrix used a frozen shared hunger/satiation model for both agent types. All 40 runs ended extinct and food-outcome paired intervals included zero; see `analysis-hunger-15000.md`.
+Food-value, food-floor, flee-radius, reproduction, and attack-cooldown changes made after seeing these outcomes were post-hoc tuning, not controlled evidence. Their outputs were removed. The independent `small-hunger-15000.csv` matrix used a frozen shared hunger/satiation model for both agent types. All 40 runs ended extinct and food-outcome paired intervals included zero; see the [hunger analysis](analysis-hunger-15000.md).

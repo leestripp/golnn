@@ -1,7 +1,6 @@
 # 15,000-tick baseline/combined analysis
 
-> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
-
+> **Historical study.** This report describes an earlier simulation. Its settings, schema and results belong to the [predator archive](README.md). For the current model and run commands, see the [experiment guide](../README.md). Keep these results separate from the v5 stock run.
 
 Each cell is mean ± sample standard deviation over 20 matched seeds. Predation events
 are contact/update counts, not unique hunts. Combined includes energy learning and

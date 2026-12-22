@@ -3,6 +3,8 @@
 
 #include "ls3DRNN.h"
 #include "BrainCatalog.h"
+#include "../bench/BodyPredictor.h"
+#include "../bench/SensorMotion.h"
 #include "test_framework.h"
 
 TEST_CASE(process_step_returns_finite_transform_with_clamped_translation)
@@ -189,6 +191,108 @@ TEST_CASE(motor_brain_learns_opposite_commands_without_a_fixed_mapping)
 	}
 	CHECK(brain.get_prediction(left)[1] > 0.6f);
 	CHECK(brain.get_prediction(right)[1] < -0.6f);
+}
+
+TEST_CASE(delayed_motor_outcome_credits_earlier_action_even_if_latest_residual_is_zero)
+{
+	const vector<float> command{0.2f, -0.1f, 0.4f};
+	for(float sign : {-1.0f, 1.0f})
+	{
+		ls3DRNN traced(3, {5}, 99);
+		auto reference = traced;
+		const auto mean = traced.get_prediction(command);
+		auto action = mean;
+		action[0] += 0.1f;
+		traced.policy_gradient_step(command, action, 0.1f, 0.02f, 0.0f, 0.5f);
+		traced.apply_and_clear_gradients(0.01f, 1);
+		traced.policy_gradient_step(command, mean, 0.1f, 0.02f, sign, 0.5f);
+		reference.policy_gradient_step(command, action, 0.1f, 0.02f, sign * 0.25f);
+		traced.apply_and_clear_gradients(0.01f, 1);
+		reference.apply_and_clear_gradients(0.01f, 1);
+		const auto actual = traced.get_prediction(command);
+		const auto expected = reference.get_prediction(command);
+		CHECK((actual[0] - mean[0]) * sign > 0);
+		for(size_t i = 0; i < actual.size(); ++i) CHECK_NEAR(actual[i], expected[i], 1e-6f);
+		traced.clear_policy_trace();
+		CHECK(traced.checksum() == reference.checksum());
+	}
+}
+
+TEST_CASE(body_prediction_learns_and_updates_shared_features)
+{
+	ls3DRNN brain(3, {5}, 17);
+	BodyPredictor model(5);
+	const vector<float> command{0.4f, -0.1f, 0.2f};
+	const auto original = brain.get_prediction(command);
+	const glm::vec3 action(0.1f, -0.2f, 0.05f);
+	CHECK(model.predict(brain, action) == glm::vec3(0));
+	for(int i = 0; i < 200; ++i)
+	{
+		brain.get_prediction(command);
+		const auto error = model.predict(brain, action) - action;
+		model.learn(brain, error);
+		brain.apply_and_clear_gradients(0.01f, 1);
+	}
+	const auto updated = brain.get_prediction(command);
+	CHECK(original != updated);
+	CHECK(glm::length(model.predict(brain, action) - action) < 0.01f);
+	const auto hash = brain.checksum();
+	model.predict(brain, action);
+	CHECK(brain.checksum() == hash);
+}
+
+TEST_CASE(translation_projection_updates_cached_local_outputs_only)
+{
+	ls3DRNN brain(5, {8}, 42);
+	const vector<float> x{0, 1, 2, 3, 0};
+	const auto initial = brain.get_prediction(x);
+	glm::mat3 projection(0);
+	projection[2][0] = -0.5f;
+	brain.set_translation_projection(1, projection);
+	const auto updated = brain.get_prediction(x);
+	CHECK_NEAR(updated[0] - initial[0], -1.5f, 1e-6f);
+	for(int i = 1; i < 7; ++i) CHECK(updated[i] == initial[i]);
+}
+
+TEST_CASE(sensor_projection_learns_opposite_signs_from_opposite_returns)
+{
+	SensorMotion good(SensorMotion::Mode::TIED), bad(SensorMotion::Mode::TIED);
+	CHECK(good.begin(42, false) == glm::mat3(0));
+	const auto attempt = good.begin(43, true);
+	CHECK(bad.begin(43, true) == attempt);
+	good.finish(1);
+	bad.finish(-1);
+	const auto positive = good.begin(44, false);
+	CHECK(positive == -bad.begin(44, false));
+	CHECK(positive[0][0] * attempt[0][0] > 0);
+	CHECK(good.begin(45, false) == positive);
+}
+
+TEST_CASE(predictive_projection_requires_two_consecutive_visible_readings)
+{
+	SensorMotion policy(SensorMotion::Mode::PREDICTIVE);
+	policy.begin(17, true);
+	policy.observe({1,0,0}, glm::mat3(1), {0.1f,0,0});
+	policy.observe({0,0,0}, glm::mat3(1), {0.1f,0,0});
+	policy.observe({0.8f,0,0}, glm::mat3(1), {0.1f,0,0});
+	CHECK(policy.begin(18, true) == glm::mat3(0));
+	policy.observe({1,0,0}, glm::mat3(1), {0.1f,0,0});
+	policy.observe({0.9f,0,0}, glm::mat3(1), {0.1f,0,0});
+	CHECK(policy.begin(19, true)[0][0] != 0);
+}
+
+TEST_CASE(visual_projection_preserves_the_sample_for_policy_credit_and_obeys_speed_limits)
+{
+	ls3DRNN a(3, {4}, 7), b = a;
+	std::mt19937 rng1(12), rng2(12);
+	vector<float> first, second;
+	const vector<float> input(3, 0.0f);
+	a.process_policy_step(input, 1, 0.1f, 0.02f, rng1, first);
+	b.process_policy_step(input, 1, 0.1f, 0.02f, rng2, second, glm::vec3(2, 0, 0));
+	CHECK(first == second);
+	CHECK(glm::mat3(a.get_state()) == glm::mat3(b.get_state()));
+	CHECK(b.get_state()[3].x > 0.9f);
+	CHECK_NEAR(glm::length(glm::vec3(b.get_state()[3])), 1.0f, 1e-6f);
 }
 
 TEST_MAIN

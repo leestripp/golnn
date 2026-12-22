@@ -1,4 +1,5 @@
 #include "ls3DRNN.h"
+#include "PolicyTrace.h"
 
 #include <stdexcept>
 #include <numeric>
@@ -71,6 +72,7 @@ public:
 	// action. No initial steering bias or fixed directional mapping.
 	size_t m_command_dim;
 	vector<float> m_direct;
+	PolicyTrace m_policy_trace;
 	mutable vector<float> m_direct_gradients;
 	float m_position_scale = 1.0f;
 	vector<size_t> m_layer_dims;
@@ -86,6 +88,7 @@ public:
 	state_checksum::type checksum() const
 	{
 		auto hash = state_checksum::initial;
+	m_policy_trace.hash_into(hash);
 		state_checksum::add(hash, std::span<const float>(m_direct));
 		state_checksum::add(hash, std::span<const float>(m_direct_gradients));
 		state_checksum::add(hash, m_position_scale);
@@ -324,6 +327,16 @@ void ls3DRNN::prepare_mlp_input(const vector<float>& command, vector<float>& out
 		out[command.size() + 12 + axis] *= m_cell->m_position_scale;
 }
 
+void ls3DRNN::set_translation_projection(size_t first, const glm::mat3& weights)
+{
+	if(first >= m_cell->m_command_dim || m_cell->m_command_dim - first < 3)
+		throw std::out_of_range("Translation projection exceeds command dimension");
+	for(int row = 0; row < 3; ++row)
+		for(int col = 0; col < 3; ++col)
+			m_cell->m_direct[row * m_cell->m_command_dim + first + col] = weights[col][row];
+	m_cell->m_forward_cache_valid = false;
+}
+
 void ls3DRNN::set_position_scale(float scale)
 {
 	m_cell->m_position_scale = scale;
@@ -351,7 +364,7 @@ const glm::mat4& ls3DRNN::process_step(const vector<float>& command, float max_s
 
 const glm::mat4& ls3DRNN::process_policy_step(const vector<float>& command, const float max_speed,
 	const float translation_stddev, const float rotation_stddev, std::mt19937& rng,
-	vector<float>& sampled_action)
+	vector<float>& sampled_action, glm::vec3 translation_bias)
 {
 	if(!(translation_stddev > 0.0f) || !std::isfinite(translation_stddev)
 		|| !(rotation_stddev > 0.0f) || !std::isfinite(rotation_stddev))
@@ -363,7 +376,9 @@ const glm::mat4& ls3DRNN::process_policy_step(const vector<float>& command, cons
 	std::normal_distribution<float> rotation_noise(0.0f, rotation_stddev);
 	for(size_t i = 0; i < mean_action.size(); ++i)
 		sampled_action[i] = mean_action[i] + (i < 3 ? translation_noise(rng) : rotation_noise(rng));
-	const glm::mat4 delta_transform = create_transform_from_params(sampled_action, max_speed);
+	// Preserve the unshifted sample for the neural policy gradient. The
+	// separate visual projection acts before the same physical speed cap.
+	const glm::mat4 delta_transform = create_transform_from_params(sampled_action, max_speed, translation_bias);
 	m_hidden_state = m_hidden_state * delta_transform;
 	return m_hidden_state;
 }
@@ -382,7 +397,7 @@ void ls3DRNN::train_step(const vector<float>& command, const vector<float>& targ
 }
 
 void ls3DRNN::policy_gradient_step(const vector<float>& command, const vector<float>& sampled_action,
-	const float translation_stddev, const float rotation_stddev, const float advantage)
+	const float translation_stddev, const float rotation_stddev, const float advantage, const float decay)
 {
 	if(sampled_action.size() != MLP_OUTPUT_DIM)
 		throw std::invalid_argument("ls3DRNN::policy_gradient_step: action dimension mismatch");
@@ -391,7 +406,38 @@ void ls3DRNN::policy_gradient_step(const vector<float>& command, const vector<fl
 		throw std::invalid_argument("ls3DRNN::policy_gradient_step: invalid exploration stddev");
 	prepare_mlp_input(command, m_mlp_input);
 	m_cell->forward(m_mlp_input);
-	m_cell->policy_backward(sampled_action, translation_stddev, rotation_stddev, advantage);
+	if(decay == 0.0f)
+	{
+		m_cell->policy_backward(sampled_action, translation_stddev, rotation_stddev, advantage);
+		return;
+	}
+	m_cell->m_policy_trace.credit(decay, advantage, true, [&](auto visit) {
+		visit(m_cell->m_direct_gradients);
+		for(auto& block : m_cell->m_accumulated_weight_gradients) visit(block);
+		for(auto& block : m_cell->m_accumulated_bias_gradients) visit(block);
+	}, [&] { m_cell->policy_backward(sampled_action, translation_stddev, rotation_stddev, 1.0f); });
+}
+
+std::span<const float> ls3DRNN::last_motor_features() const
+{
+	if(!m_cell->m_forward_cache_valid || m_cell->m_weights.size() < 2)
+		throw std::logic_error("Motor features require a current hidden activation");
+	return m_cell->m_layer_inputs[m_cell->m_weights.size() - 1];
+}
+
+void ls3DRNN::accumulate_feature_gradient(std::span<const float> gradient)
+{
+	if(gradient.size() != last_motor_features().size())
+		throw std::invalid_argument("Motor feature gradient dimension mismatch");
+	// Skip the output layer and direct action path. Neither is a prediction target.
+	m_cell->m_delta_a.assign(gradient.begin(), gradient.end());
+	for(int layer = static_cast<int>(m_cell->m_weights.size()) - 2; layer >= 0; --layer)
+		m_cell->backward_layer(layer);
+}
+
+void ls3DRNN::clear_policy_trace()
+{
+	m_cell->m_policy_trace.clear();
 }
 
 void ls3DRNN::train_batch(std::span<ls3DRNN* const> brains,
@@ -442,10 +488,11 @@ const glm::mat4& ls3DRNN::get_state() const
 	return m_hidden_state;
 }
 
-glm::mat4 ls3DRNN::create_transform_from_params(const vector<float>& params, const float max_speed) const
+glm::mat4 ls3DRNN::create_transform_from_params(const vector<float>& params, const float max_speed, glm::vec3 translation_bias) const
 {
 	// params[0, 1, 2] are for translation
 	glm::vec3 translation(params[0], params[1], params[2]);
+	translation += translation_bias;
 
 	// --- MAX_SPEED Enforcement ---
 	// The raw output from the MLP for translation is unconstrained and can be very large,

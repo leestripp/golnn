@@ -1,0 +1,107 @@
+# Simulation and learning model · mixed populations
+
+[Run the simulation](../Readme.md) · [Read the measurements](../experiments/README.md) · [Research plan](../plan.md)
+
+The central distinction is **who chooses the goal, who executes it, and who decides to eat**. A feeder can choose its own state while a teacher still supplies the direction used for movement training. At contact, a separate predictor decides whether to bite. A predator learns movement without a pursuit teacher, but the environment resolves contact automatically.
+
+## One tick
+
+1. Apply any scheduled profile reversal, expose the previous tick’s sounds, age food, update regrowth and snapshot agent transforms.
+2. Agents pay metabolism, credit the previous policy transition, sense the snapshot and choose a state. The state RNN advances once per tick. It preserves memory between ticks and truncates training at one transition.
+3. Train feeder movement, apply movement to both species, clamp positions and charge accepted displacement. Refresh spatial grids.
+4. Resolve vegetation contacts, then witnessed bites, then predator contacts. Remove consumed food. Process deaths and births, rebuild agent grids, publish snapshots and write scheduled telemetry.
+
+Agent updates run on persistent workers. Interactions and reproduction run serially in stable order. The GUI simulation thread uses a fixed 33 ms step with bounded catch-up. GTK renders independently.
+
+## Senses
+
+[Perception.h](../GameOfLifeNN/src/Perception.h) defines layout v6. The motor command has 61 channels. The network also reads a flattened 4×4 pose. State selection uses 23 inputs, including four bins each for energy, opponent distance and food distance. The remaining inputs cover context, hunger and plant traits.
+
+| Observation | Default reach | Interpretation |
+|---|---:|---|
+| Opponent vision | 15 units | Predators for feeders. Feeders for predators. Both species sense their own kind as neighbours. |
+| Food vision | 25 units | Nearest visible plant for feeders, meat for predators |
+| Feeder friend vision | 10 units | Nearby feeders supply social context |
+| Scent | 12 units | Strongest source in any direction. It can differ from the nearest visible item. |
+| Hearing | 20 units | Loudest interaction sound from the previous tick, in any direction |
+| Taste and contact | Under 1 unit | Specific plant at contact, or automatic predator interaction |
+
+Opponent and food vision are capped at half the world width. Vision spans 300 degrees with close awareness inside one unit. Smell and hearing are omnidirectional. The origin is a valid location. For motor input, directions and velocity use body coordinates, heading stays absolute, distances use their sensor scales and pose translation uses half the world width. Physical coordinates remain in world units.
+
+## State and movement
+
+[BrainCatalog.h](../GameOfLifeNN/src/BrainCatalog.h) defines the standard tiers. Each agent has its own parameters.
+
+| Tier | Motor hidden layers | State hidden units |
+|---|---|---:|
+| Small | 3 × 32 | 12 |
+| Medium | 4 × 48 | 24 |
+| Large | 5 × 64 | 32 |
+
+The GUI uses mixed batches by default. After applying the population cap, the simulation rounds the requested predator share to the nearest whole agent. It divides each species among the three catalog tiers with counts differing by at most one. Seeded shuffles allocate remainders and randomize processing order. Manual single-tier spawns and single-tier benchmarks retain the original per-agent predator draw. Each child inherits its parent’s tier. Reproduction never rebalances the population. The small brain’s 108 hidden neurons are included in body metabolism. Both species pay 0.00002 energy per tick for each additional catalog hidden neuron across both networks. This experimental rate adds 0.00216 for medium and 0.00488 for large brains, independently of group savings and movement. Custom test brains retain flat costs. History records `energy_per_extra_neuron`. Use `--flat-metabolism` for historical comparisons.
+
+The feeder state teacher chooses FLEE for a visible predator, HUNT for visible food below 90% of reproduction energy when safe, otherwise ROAM. The predator teacher always chooses ROAM. The other available states are IDLE, REST, GRAZE, EXPLORE and INVESTIGATE. State names alone establish neither a successful movement nor an intention.
+
+After 300 ticks, founders increase autonomy over 2,000 ticks. Autonomy controls the probability of leaving the teacher and scales down state supervision. On that path, 5% of choices use uniform exploration by default. Other choices use the sampled state policy with energy learning enabled. Offspring inherit autonomy. A zero ramp keeps new founders teacher-controlled.
+
+The feeder state input includes teacher-goal alignment. After selection, the movement goal reflects the chosen state and boundary context. Feeder motor training continues even at 100% state autonomy. Neither teacher distinguishes plants by nutrition. Predators have zero teacher-goal channels and no supervised motor target.
+
+The movement network produces three translation components and four quaternion residuals. Adding one to the scalar quaternion component anchors a zero command at identity. Translation is limited to one world unit per tick.
+
+Both species start with zero angular velocity. At each tick the shortest body-local rotation requested by the network drives angular acceleration. Drag removes 10% of existing angular velocity per tick with no turn input. The combined change, including braking, is capped at 0.5°/tick² and total angular speed at 5°/tick. The applied orientation feeds back into the motor network. Earlier histories without angular settings used direct rotations.
+
+Translation now carries the previous accepted world-space velocity into the next tick. Combined motor and visual commands supply thrust up to 0.05 units/tick². Drag removes 5% of velocity per tick and the total velocity change is capped at 0.05 units/tick². Hard walls can stop the outward component immediately. Energy costs use the actual distance. History records `linear_inertia`, `max_linear_acceleration` and `linear_drag`. Historical isolated diagnostics retain direct displacement. Use `--instant-translation` in the benchmark for that control.
+
+A zero-initialized trainable linear path connects the command to all seven outputs. Predator Gaussian exploration uses standard deviations 0.10 for translation and 0.02 for rotation. Training batches accumulate over 30 ticks, with the last sampled action credited before the update.
+
+## Energy and reproduction
+
+Defaults are defined in [SimulationConfig.h](../GameOfLifeNN/src/SimulationConfig.h), [Agent.h](../GameOfLifeNN/src/Agent.h) and [Simulation.h](../GameOfLifeNN/src/Simulation.h).
+
+| Quantity | Feeders | Predators |
+|---|---:|---:|
+| Starting energy | 100 | 150 |
+| Reproduction threshold | 110 | 130 |
+| Healthy reserve | 165 | 195 |
+| Basal cost per tick | 0.02 before group savings | 0.03 |
+| Propulsion cost per accepted unit | 0.02 | 0.02 |
+
+Hunger is the fractional shortfall from healthy reserve, clamped to [0, 1]. Excess intake is discarded and costs 25% of the excess. Nearby feeders within three units reduce body metabolic loss with distance-weighted contributions, up to 15% across six full-strength neighbours. There is no reward for staying near friends.
+
+Eligible parents split energy equally with a child when capacity permits. The parent’s learning calculation accounts for the transfer. Founding predators already exceed their reproduction threshold, so early predator births alone say little about hunting. Agents die at zero energy or when age exceeds 5,000 ticks. Dead feeders can leave meat within bounds, subject to the food cap.
+
+For autonomous state choices and sampled predator movement, the one-step reward is the energy change adjusted for offspring transfers, divided by 50 and clipped to [−1, 1]. Subtracting the running baseline and clipping again gives the advantage for REINFORCE. Independent random state exploration receives no policy credit. An agent removed before the next tick cannot perform that next update.
+
+Each policy keeps its own eligibility trace. Every tick multiplies prior gradients by 0.9 and adds the current sampled action’s negative log-probability gradient. The update scales that trace by 0.1 times the energy advantage and the existing reward learning rate. An action ten ticks further back receives about 35% of the latest action’s weight. The normalization reduces the immediate contribution too. Teacher and independent exploration decisions never enter the state trace. The recurrent gradient still spans one transition.
+
+Traces survive optimizer updates, start empty on birth and clear when learning is toggled. CSV histories record `energy_trace_decay`. Zero restores direct one-step credit (`--one-step-credit` in the benchmark).
+
+## Plants and learning from neighbours
+
+The GUI seeds 150 plants across the full cube at startup only. It splits space into equal-volume cells with one random plant per cell, independently of agent positions. Ordinary spawns have a 25% toxicity probability. The default 75% propagation attempt places new plants within one unit of an existing plant of the same type when possible. Every 30 ticks, adaptive regrowth requests the shortfall from one beneficial plant per feeder plus plants eaten since the last check. Ordinary spawns remain mixed and capped at 50 per check. When no beneficial plants remain and feeders are alive, emergency regrowth requests two beneficial plants immediately. Both paths respect the total food cap. The target is a replenishment goal, not a guaranteed supply. All food, including meat, spoils after 1,800 ticks. Zero disables spoilage. Runtime changes preserve ages.
+
+A seeded permutation assigns two visual profiles, (0.85, 0.15) and (0.15, 0.85). Individual taste varies by up to 0.08 in opposite directions on the two channels. Odour loses contrast with distance and is rounded to tenths. The renderer shows nutritional outcomes to people. The feeder receives the traits. A reversal swaps their association with nutrition for existing and future plants without resetting learning.
+
+[FoodPolicy.h](../GameOfLifeNN/src/FoodPolicy.h) holds two learned weights. Founders start at zero and accept either taste with probability 0.5. The predictor computes a dot product between weights and taste. Acceptance is the logistic function of four times that prediction. Refused plants stay available. Each contact is a new opportunity, and a feeder may encounter multiple plants in one tick.
+
+A beneficial bite supplies 50 energy before reserve limits. A toxic bite removes 25. The predictor updates from the difference between the measured normalized bite outcome and its prediction. This immediate update is separate from next-tick state and predator movement credit.
+
+A feeder can observe the last bite of each of the three nearest eligible feeders within 10 units. It must see the diner and see and smell the plant. It associates its own estimate of the odour with the measured energy change. The default social update uses 10% of the personal rate, distributed over the following 30 ticks. Observers receive no energy, private decisions or teacher targets. Only the food predictor receives this direct update. The motor network sees its centred estimates for the current visual and odour profiles. A separate 30-tick memory supplies the nearest eligible diner’s bite location relative to the observer and the signed energy change. The offset rotates into the observer’s frame and fades alongside the outcome. A new sighting replaces the remembered site. No direction, throttle or reward is prescribed. This uses measured energy change as a proxy for visible condition. Earlier v5 runs have a different input shape, so matching seeds alone cannot reproduce their initial weights or world. Children inherit its weights without pending traces.
+
+Predators automatically interact in order of priority with a feeder, then meat. Predators cannot feed on each other. A hit debits prey by 5 energy and supplies 5 before reserve limits. Meat supplies 50. The predation counter counts hits on feeders. A hit need not kill its target.
+
+## Visual steering in autonomous feeders
+
+The [two-weight pilot](../experiments/sensor-motion/lifetime.md) is integrated as a separate translation contribution in the [full ecosystem test](../experiments/live-motion/README.md). Each feeder starts with two zero weights. A seeded pair of independent Gaussian perturbations (standard deviation 0.2) persists for 60 actions. The dot product of perturbed weights with the last tick’s two visual traits scales the current body-local bearing. When the nearest plant changes, the profile can lag by a tick. No past profile or no current bearing means no added translation. The combined action goes through the normal speed cap, boundary handling and energy charge. The original motor policy still receives credit for its own unshifted sample.
+
+Each completed window uses the sum of normalized, clipped energy deltas, excluding transfers to offspring. Subtract the prior running baseline, update that baseline by 10% of the difference and add 0.1 times the difference times each standard normal draw to its weight, bounded to ±1. There is no proximity reward or prescribed sign. Offspring inherit only the learned weights. The exploration control retains the perturbations without learning these weights. Turning off energy learning clears pending credit and freezes learned values while retaining exploration. Predators and teacher-steered feeders bypass the feature.
+
+History records `visual_motion`, `mean_visual_weight_x` and `mean_visual_weight_y`. The two coefficients refer to plant appearance channels, not spatial axes. Interpret alongside the profile mapping for each seed.
+
+## Opponent response
+
+With teachers off, both species can learn an additional signed scalar on the nearest visible opponent’s body-local bearing. This scalar starts at zero with a separate seeded exploration stream. It adds to the other movement commands before the existing speed, inertia, drag and wall constraints. No automatic state change is involved.
+
+The first sighting opens a 60-action window using the same normalized energy return and update as plant steering. No opponent bias is applied after losing sight, but the window finishes to include delayed outcomes. Other energy changes during those ticks can affect the estimate. Only the learned scalar passes to offspring. A negative weight favours moving away. Actual motion also depends on other inputs, exploration and momentum.
+
+CSV fields ending in `_opponent_weight` average current weights over each living species. Divide cumulative `_projected_distance` by `_sightings` for signed displacement per visible tick, or difference both counters before dividing for a time interval. This measures the animal’s own travel along the initial sight line. A positive value means toward the other animal. It does not include the other animal’s movement. `feeder_attacks` counts hits on feeders and `cannibal_attacks` remains zero for compatibility with older histories.

@@ -89,6 +89,7 @@ public:
 		return m_render_snapshot.load();
 	}
 	void set_brain_tier(BrainTier tier);
+	void select_mixed_brains();
 	// Runtime experiment controls. Setters serialize with tick() so GUI changes
 	// cannot race worker brains, food spawning, or metabolism.
 	void set_energy_reward_learning(bool enabled);
@@ -114,7 +115,7 @@ private:
     void handle_agent_interactions();
     void cleanup_dead_agents_and_spawn_offspring();
     void spawn_food(size_t count, float food_area_scale, FoodType type = FoodType::VEGETABLE,
-		bool mix_vegetation = false);
+		bool mix_vegetation = false, bool stratified = false);
     void spawn_agents_internal(size_t count);
     void spawn_initial_agents(size_t count);
 	
@@ -168,6 +169,8 @@ private:
 	std::size_t m_total_toxic_vegetables_eaten = 0;
 	std::size_t m_total_food_decayed = 0;
 	std::size_t m_total_predation_events = 0;
+	std::size_t m_feeder_attacks = 0;
+	OpponentMotionStats m_feeder_motion, m_predator_motion;
 	std::size_t m_total_meat_eaten = 0;
 	double m_total_predator_turn_angle = 0.0;
 	std::size_t m_predator_turn_samples = 0;

@@ -46,6 +46,12 @@ target_link_libraries(golnn_bench PRIVATE golnn_core golnn-warnings)
 add_executable(golnn_motor bench/motor.cpp)
 target_link_libraries(golnn_motor PRIVATE golnn_core golnn-warnings)
 
+add_executable(golnn_single_feeder bench/single_feeder.cpp)
+target_link_libraries(golnn_single_feeder PRIVATE golnn_core golnn-warnings)
+
+add_executable(golnn_sensor_motion bench/sensor_motion.cpp)
+target_link_libraries(golnn_sensor_motion PRIVATE golnn_core golnn-warnings)
+
 # --- Tests ---
 # Framework-free unit tests (test/test_framework.h); one executable per
 # component, each registered with CTest.

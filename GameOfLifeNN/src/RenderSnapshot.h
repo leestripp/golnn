@@ -8,6 +8,13 @@
 
 #include "BrainCatalog.h"
 
+struct OpponentMotionStats
+{
+	std::size_t sightings = 0;
+	double projected_distance = 0;
+	double mean_weight = 0;
+};
+
 struct EcologyStats
 {
 	std::size_t tick = 0;
@@ -26,7 +33,10 @@ struct EcologyStats
 	std::size_t witnessed = 0;
 	bool profiles_swapped = false;
 	std::size_t total_predation_events = 0;
+	std::size_t feeder_attacks = 0;
+	OpponentMotionStats feeder_motion, predator_motion;
 	std::size_t total_meat_eaten = 0;
+	glm::vec2 mean_visual_weights{0};
 	double mean_energy = 0.0;
 	double mean_age = 0.0;
 	double mean_autonomy = 0.0;
@@ -39,7 +49,10 @@ struct EcologyStats
 	double feeder_group_radius = 0.0;
 	std::size_t grouped_feeders = 0;
 	std::array<std::size_t, 8> state_counts{};
-	std::array<std::size_t, BRAIN_TIER_COUNT> brain_tier_counts{};
+	using TierCounts = std::array<std::size_t, BRAIN_TIER_COUNT>;
+	TierCounts brain_tier_counts{};
+	TierCounts feeder_tiers{};
+	TierCounts predator_tiers{};
 };
 
 struct AgentRenderInstance
@@ -60,6 +73,7 @@ struct FoodRenderInstance
 struct WorldSnapshot
 {
 	std::size_t tick = 0;
+	bool mixed_brains = false;
 	BrainTier selected_brain_tier = BrainTier::SMALL;
 	std::size_t worker_count = 1;
 	double publication_time_seconds = 0.0;

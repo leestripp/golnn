@@ -35,12 +35,15 @@ public:
 	// Sample a continuous Gaussian movement policy. The raw seven outputs are
 	// retained so the next energy outcome can supply its REINFORCE gradient.
 	const glm::mat4& process_policy_step(const vector<float>& command, float max_speed,
-		float translation_stddev, float rotation_stddev, std::mt19937& rng, vector<float>& sampled_action);
+		float translation_stddev, float rotation_stddev, std::mt19937& rng, vector<float>& sampled_action,
+		glm::vec3 translation_bias = glm::vec3(0));
 	const glm::mat4& get_state() const;
 	
 	// Manually sets the hidden state of the RNN. Essential for Teacher Forcing.
 	// param: new_state The new 4x4 matrix to use as the hidden state.
 	void set_state(const glm::mat4& new_state);
+	// Set a three-channel block of the existing direct translation weights.
+	void set_translation_projection(size_t first, const glm::mat3& weights);
 	void set_position_scale(float scale);
 	void clear_gradients();
 	void mutate(float mutation_rate, float mutation_amount, std::mt19937& rng);
@@ -50,7 +53,11 @@ public:
 	// This function now only calculates and accumulates gradients for one step.
 	void train_step(const vector<float>& command, const vector<float>& target_params, float rotation_weight);
 	void policy_gradient_step(const vector<float>& command, const vector<float>& sampled_action,
-		float translation_stddev, float rotation_stddev, float advantage);
+		float translation_stddev, float rotation_stddev, float advantage, float decay = 0.0f);
+	void clear_policy_trace();
+	// Auxiliary objectives must consume these before the next forward or update.
+	std::span<const float> last_motor_features() const;
+	void accumulate_feature_gradient(std::span<const float> gradient);
 	// All brains must have identical layer dimensions. Inputs/targets are arrays
 	// of pointers to per-agent scratch, so batching adds no steady-state copies.
 	static void train_batch(std::span<ls3DRNN* const> brains,
@@ -76,7 +83,8 @@ private:
 	
 	void prepare_mlp_input(const vector<float>& command, vector<float>& out) const;
 	// This function also needs the max_speed parameter.
-	glm::mat4 create_transform_from_params(const vector<float>& params, float max_speed) const;
+	glm::mat4 create_transform_from_params(const vector<float>& params, float max_speed,
+		glm::vec3 translation_bias = glm::vec3(0)) const;
 };
 
 #endif // LS3DRNN_H

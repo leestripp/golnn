@@ -41,6 +41,7 @@ namespace
 int main()
 {
 	SimulationConfig config;
+	config.linear_inertia = false; // Historical diagnostic uses direct displacement.
 	config.seed = 42;
 	config.worker_count = 1;
 	config.state_autonomy_ramp_ticks = 0;

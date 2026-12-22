@@ -13,6 +13,7 @@
 #include "BrainCatalog.h"
 #include "Perception.h"
 #include "FoodPolicy.h"
+#include "VisualMotion.h"
 
 // Forward declaration
 class Simulation;
@@ -45,11 +46,13 @@ public:
 	void update(const Simulation& world);
 	bool prepare_update(const Simulation& world);
 	void train_movement();
+	void clear_policy_credit();
 	void finish_update(const Simulation& world);
 	bool movement_pending() const { return m_movement_pending; }
-	bool has_movement_teacher_target() const { return m_type != AgentType::PREDATOR; }
+	bool has_movement_teacher_target() const { return m_teachers_enabled && m_type == AgentType::FEEDER; }
 	BrainTier brain_tier() const { return m_brain_tier; }
 	static constexpr float movement_rotation_weight() { return ROTATION_WEIGHT; }
+	const std::vector<float>& sampled_movement() const { return m_previous_movement_action; }
 	const std::vector<float>& movement_input() const { return m_movement_input; }
 	const std::vector<float>& movement_target() const { return m_movement_target; }
 	
@@ -59,10 +62,16 @@ public:
 	// Positive food energy beyond healthy reserve is wasted and penalized.
 	void consume_food_energy(float amount);
 	FoodPolicy food_policy;
+	bool opponent_visible() const { return m_opponent_visible; }
+	float opponent_weight() const { return m_opponent_motion.weights().x; }
+	glm::vec2 visual_weights() const { return m_visual_motion.weights(); }
+	void remember_meal(glm::vec3 position, float outcome);
 	bool accepts_plant(glm::vec2 taste);
 	bool sees(glm::vec3 offset) const;
 	bool canReproduce() const;
 	Agent reproduce();
+	// Isolated trials only. Credit the final action and restart without mutation.
+	void restart_trial(const Simulation& world, const glm::mat4& start, std::uint32_t seed);
 	
 	float get_learning_rate() const;
 	size_t get_state_brain_hidden_dim() const;
@@ -72,6 +81,7 @@ public:
 	ls3DRNN m_brain;
 	glm::mat4 m_transform;
 	glm::mat4 m_prev_transform;
+	glm::vec3 m_angular_velocity{0.0f}; // Body-local radians per tick
 	glm::vec3 m_velocity{0.0f}; // Last accepted world-space movement / MAX_SPEED
 	float m_energy;
 	int m_age;
@@ -117,18 +127,26 @@ private:
 	// These are the target positions for the RNN inputs, updated each tick.
 	// They are set to zero if no target is available in the current state.
 	// The world origin is a valid observation.
+	static constexpr int MEAL_MEMORY_TICKS = 30;
+	glm::vec3 m_meal_position{0.0f};
+	float m_meal_outcome = 0.0f;
+	int m_meal_ticks = 0;
 	bool m_found_food = false;
 	bool m_found_threat = false;
 	glm::vec3 m_food_pos;
 	glm::vec3 m_threat_pos;	   // Position of predator to flee from, or prey to hunt
 	BrainTier m_brain_tier;
+	VisualMotion m_visual_motion;
+	VisualMotion m_opponent_motion;
+	bool m_opponent_visible = false;
+	bool m_teachers_enabled = true;
 	bool m_movement_pending = false;
 	void prepare_movement_input(const Simulation& world);
 	std::vector<float> m_movement_input;
 	std::vector<float> m_movement_target;
 	
 	glm::vec3 m_base_color;	  // Base color determined by agent type
-	float m_energy_decay_rate; // Agent's specific energy decay per tick
+	std::size_t m_extra_neurons = 0;
 	float m_energy_trend = 0.0f; // Smoothed energy delta, normalized in perception
 	float m_previous_tick_energy = 0.0f;
 	float m_learning_rate;	 // Each agent has its own learning rate
@@ -168,7 +186,6 @@ private:
 	
 	// Agent Type Specific Parameters
 	static constexpr float FEEDER_ENERGY_DECAY = 0.02f;
-	static constexpr float PREDATOR_ENERGY_DECAY = 0.02f;
 	
 	static constexpr float FEEDER_ENERGY_TO_REPRODUCE = 110.0f;
 	static constexpr float PREDATOR_ENERGY_TO_REPRODUCE = 130.0f;

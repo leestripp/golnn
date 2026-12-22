@@ -1,5 +1,7 @@
-# Brain designs
+GameOfLifeNN research question · 2026-11-28
 
-## Sensors as Atension Layers
-Is it possible to inject sensor data in as Attension Layer date?
-Research online to see if anyone has tried this yet, white papers, GitHub/GitLab etc...
+Can a small neural network use attention to combine sensor readings or nearby
+entities? Which published studies and open-source projects have tried this?
+
+The research survey and proposed experiment are in docs/sensors-as-attention.md.
+The v0.10.1 implementation uses fixed sensory inputs, documented in docs/model.md.

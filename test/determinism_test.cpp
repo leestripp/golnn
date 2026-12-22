@@ -90,4 +90,72 @@ TEST_CASE(configured_caps_and_spawn_ratio_are_respected)
 	CHECK(sim.m_food.size() <= 9);
 }
 
+TEST_CASE(mixed_founders_are_balanced_and_replay_across_worker_and_batch_modes)
+{
+	SimulationConfig config;
+	config.seed = 42;
+	config.mixed_brains = true;
+	config.worker_count = 1;
+	config.use_batched_brains = false;
+	Simulation serial(100, 50, 100, config);
+	config.worker_count = 4;
+	config.use_batched_brains = true;
+	Simulation parallel(100, 50, 100, config);
+	const auto snapshot = serial.render_snapshot();
+	CHECK(snapshot->mixed_brains);
+	CHECK(snapshot->stats.feeders == 90);
+	CHECK(snapshot->stats.predators == 10);
+	for(const auto& agent : serial.m_agents)
+	{
+		CHECK(agent.m_brain.get_hidden_layer_dims() == movement_hidden_dims(agent.brain_tier()));
+		CHECK(agent.get_state_brain_hidden_dim() == state_hidden_dim(agent.brain_tier()));
+	}
+	for(const auto tier : {BrainTier::SMALL, BrainTier::MEDIUM, BrainTier::LARGE})
+	{
+		const auto index = static_cast<std::size_t>(tier);
+		CHECK(snapshot->stats.feeder_tiers[index] == 30);
+		const auto predators = snapshot->stats.predator_tiers[index];
+		CHECK(predators == 3 || predators == 4);
+	}
+	CHECK(serial.state_checksum() == parallel.state_checksum());
+	for(int i = 0; i < 65; ++i)
+	{
+		serial.tick();
+		parallel.tick();
+	}
+	CHECK(serial.state_checksum() == parallel.state_checksum());
+	const auto stats = parallel.ecology_stats();
+	CHECK(stats.total_births > 0);
+	std::size_t feeders = 0, predators = 0;
+	for(std::size_t i = 1; i < BRAIN_TIER_COUNT; ++i)
+	{
+		CHECK(stats.feeder_tiers[i] + stats.predator_tiers[i] == stats.brain_tier_counts[i]);
+		feeders += stats.feeder_tiers[i];
+		predators += stats.predator_tiers[i];
+	}
+	CHECK(feeders == stats.feeders);
+	CHECK(predators == stats.predators);
+}
+
+TEST_CASE(mixed_spawns_respect_caps_and_manual_selection)
+{
+	SimulationConfig config;
+	config.seed = 31;
+	config.worker_count = 1;
+	config.max_agents = 12;
+	config.predator_spawn_probability = 1.0f;
+	config.mixed_brains = true;
+	Simulation sim(0, 0, 100, config);
+	sim.set_brain_tier(BrainTier::MEDIUM);
+	sim.spawn_new_agents(3);
+	sim.select_mixed_brains();
+	sim.spawn_new_agents(20);
+	const auto stats = sim.ecology_stats();
+	CHECK(stats.feeders == 0);
+	CHECK(stats.predators == 12);
+	CHECK(stats.predator_tiers[static_cast<std::size_t>(BrainTier::SMALL)] == 3);
+	CHECK(stats.predator_tiers[static_cast<std::size_t>(BrainTier::MEDIUM)] == 6);
+	CHECK(stats.predator_tiers[static_cast<std::size_t>(BrainTier::LARGE)] == 3);
+}
+
 TEST_MAIN

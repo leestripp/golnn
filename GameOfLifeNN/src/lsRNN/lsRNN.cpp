@@ -420,6 +420,24 @@ void lsRNN::credit_last_action(const vector<float>& input, const size_t action, 
 	backpropagate(m_seq_input, m_seq_output, m_seq_expected);
 }
 
+void lsRNN::credit_policy_trace(const vector<float>& input, size_t action, bool sampled,
+	float advantage, float decay)
+{
+	if(decay == 0.0f)
+	{
+		if(sampled) credit_last_action(input, action, advantage);
+		return;
+	}
+	// During teacher/exploration ticks only older policy actions remain eligible.
+	m_policy_trace.credit(decay, advantage, sampled, [&](auto visit) {
+		visit(m_dW_xh_acc);
+		visit(m_dW_hh_acc);
+		visit(m_dW_ho_acc);
+		visit(m_db_h_acc);
+		visit(m_db_o_acc);
+	}, [&] { credit_last_action(input, action, 1.0f); });
+}
+
 void lsRNN::apply_and_clear_gradients(float learning_rate, size_t batch_size)
 {
 	if (batch_size == 0) return;
@@ -453,6 +471,7 @@ void lsRNN::clear_gradients()
 state_checksum::type lsRNN::checksum() const
 {
 	auto hash = state_checksum::initial;
+	m_policy_trace.hash_into(hash);
 	state_checksum::add(hash, input_dim);
 	state_checksum::add(hash, hidden_dim);
 	state_checksum::add(hash, output_dim);

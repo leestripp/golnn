@@ -4,6 +4,8 @@
 // deterministic despite the random brains.
 
 #include "Agent.h"
+#include "AngularMotion.h"
+#include "LinearMotion.h"
 #include "Simulation.h"
 #include "test_framework.h"
 
@@ -275,8 +277,8 @@ TEST_CASE(perception_encodes_food_distance_energy_and_state)
 
 TEST_CASE(perception_v2_tracks_goal_motion_and_compact_state_inputs)
 {
-	CHECK(perception::VERSION == 5);
-	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 55);
+	CHECK(perception::VERSION == 6);
+	CHECK(Agent::PERCEPTION_VECTOR_SIZE == 61);
 	CHECK(Agent::STATE_BRAIN_INPUT_DIM == 23);
 	Simulation sim(0, 0, 100.0f);
 	sim.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 55.0f));
@@ -399,6 +401,32 @@ TEST_CASE(reproduction_preserves_autonomy)
 	CHECK_NEAR(child.m_autonomy, 0.7f, 1e-5f);
 }
 
+
+TEST_CASE(brain_upkeep_charges_both_species_and_credits_energy_outcome)
+{
+	for(const bool flat : {false, true})
+	for(const float predator_probability : {0.0f, 1.0f})
+	for(const auto tier : {BrainTier::SMALL, BrainTier::MEDIUM, BrainTier::LARGE})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.seed = 42;
+		config.brain_tier = tier;
+		config.predator_spawn_probability = predator_probability;
+		config.movement_energy_cost_per_unit = 0.0f;
+		if(flat) config.energy_per_extra_neuron = 0.0f;
+		Simulation sim(1, 0, 100, config);
+		auto& agent = sim.m_agents.front();
+		const float before = agent.m_energy;
+		const float base = predator_probability == 1.0f ? 0.03f : 0.02f;
+		const float cost = base + (flat || tier == BrainTier::SMALL ? 0.0f :
+			(tier == BrainTier::MEDIUM ? 0.00216f : 0.00488f));
+		agent.update(sim);
+		CHECK_NEAR(before - agent.m_energy, cost, 1e-5f);
+		agent.update(sim);
+		CHECK_NEAR(agent.m_last_energy_reward, -cost / config.energy_reward_normalization, 1e-6f);
+	}
+}
 
 TEST_CASE(close_feeder_groups_slightly_reduce_metabolic_energy_loss)
 {
@@ -567,6 +595,267 @@ TEST_CASE(scent_can_extend_beyond_configured_vision)
 	const auto& senses = sim.m_agents.front().m_perception;
 	CHECK(senses[perception::THREAT_DISTANCE] == 0);
 	CHECK(senses[perception::SCENT_INTENSITY] > 0);
+}
+
+TEST_CASE(teachers_off_starts_autonomous_and_learns_movement_without_goals)
+{
+	SimulationConfig config;
+	config.teachers_enabled = false;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 0.0f;
+	config.seed = 42;
+	Simulation sim(1, 0, 100, config);
+	CHECK(sim.ecology_stats().mean_autonomy == 1.0);
+	sim.tick();
+	auto& feeder = sim.m_agents.front();
+	CHECK(!feeder.has_movement_teacher_target());
+	for(float value : feeder.movement_target()) CHECK(value == 0.0f);
+	for(size_t i = 0; i < 3; ++i)
+		CHECK(feeder.movement_input()[perception::GOAL_DIRECTION + i] == 0.0f);
+	CHECK(feeder.movement_input()[perception::GOAL_ALIGNMENT] == 0.0f);
+	const auto before = feeder.m_brain.checksum();
+	feeder.m_energy += 5.0f;
+	CHECK(feeder.prepare_update(sim));
+	CHECK(feeder.m_brain.checksum() != before);
+}
+
+TEST_CASE(turns_accelerate_coast_and_reverse_with_bounded_combined_speed)
+{
+	SimulationConfig config;
+	const auto axis = glm::normalize(glm::vec3(1, 2, -3));
+	glm::vec3 velocity(0);
+	auto pose = glm::rotate(glm::mat4(1), 0.7f, glm::vec3(0, 1, 0));
+	auto step = [&](float request) {
+		const auto prior = velocity;
+		auto next = glm::rotate(pose, glm::radians(request), axis);
+		next[3] = glm::vec4(1, 2, 3, 1);
+		angular_motion::advance(pose, next, velocity, config);
+		CHECK(glm::degrees(glm::length(velocity - prior)) <= 0.5001f);
+		CHECK(glm::degrees(glm::length(velocity)) <= 5.0001f);
+		CHECK(next[3] == glm::vec4(1, 2, 3, 1));
+		const auto expected = glm::rotate(pose, glm::dot(velocity, axis), axis);
+		for(int i = 0; i < 3; ++i) CHECK(glm::length(next[i] - expected[i]) < 1e-5f);
+		pose = next;
+		return glm::degrees(glm::dot(velocity, axis));
+	};
+	CHECK_NEAR(step(90), 0.5f, 1e-4f);
+	for(int i = 0; i < 12; ++i) step(90);
+	CHECK_NEAR(step(90), 5.0f, 1e-4f);
+	CHECK_NEAR(step(0), 4.5f, 1e-4f);
+	CHECK_NEAR(step(0), 4.05f, 1e-4f);
+	CHECK_NEAR(step(-90), 3.55f, 1e-4f);
+	for(int i = 0; i < 20; ++i) step(-90);
+	CHECK_NEAR(step(-90), -5.0f, 1e-4f);
+}
+
+TEST_CASE(both_species_apply_physical_rotation_before_updating_brain_pose)
+{
+	for(bool teachers : {false, true})
+	{
+		SimulationConfig config;
+		config.seed = 52;
+		config.worker_count = 1;
+		config.teachers_enabled = teachers;
+		config.max_angular_speed_deg = 0.0f;
+		Simulation sim(0, 0, 100, config);
+		for(auto type : {Agent::AgentType::FEEDER, Agent::AgentType::PREDATOR})
+		{
+			auto agent = make_agent(type, glm::vec3(0), 50);
+			agent.update(sim);
+			CHECK(glm::mat3(agent.m_transform) == glm::mat3(1));
+			CHECK(agent.m_brain.get_state() == agent.m_transform);
+		}
+	}
+}
+
+TEST_CASE(trial_restart_credits_last_action_and_keeps_the_policy_without_rewarding_reset)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.seed = 42;
+	config.teachers_enabled = false;
+	config.predator_spawn_probability = 0;
+	Simulation sim(1, 0, 100, config);
+	sim.tick();
+	auto& fed = sim.m_agents.front();
+	auto control = fed;
+	fed.consume_food_energy(50);
+	const glm::mat4 start(1);
+	fed.restart_trial(sim, start, 123);
+	control.restart_trial(sim, start, 123);
+	CHECK(fed.m_energy == 100.0f);
+	CHECK(fed.m_age == 0);
+	CHECK(fed.m_transform == start);
+	CHECK(fed.m_brain.get_state() == start);
+	CHECK(fed.m_angular_velocity == glm::vec3(0));
+	const vector<float> input(Agent::PERCEPTION_VECTOR_SIZE, 0.0f);
+	const auto prediction = fed.m_brain.get_prediction(input);
+	CHECK(prediction != control.m_brain.get_prediction(input));
+	fed.restart_trial(sim, start, 124);
+	CHECK(fed.m_brain.get_prediction(input) == prediction);
+	sim.rebuild_spatial_grids();
+	CHECK(fed.prepare_update(sim));
+	CHECK_NEAR(fed.m_last_energy_reward, -0.02f / 50, 1e-5f);
+}
+
+TEST_CASE(visual_motion_credits_whole_windows_and_inherits_only_learned_weights)
+{
+	VisualMotion positive(42), negative(42), control(42);
+	const glm::vec2 traits(0.85f, 0.15f);
+	for(int i = 0; i < 60; ++i)
+	{
+		const float gain = positive.begin_step(traits, true);
+		CHECK(negative.begin_step(traits, true) == gain);
+		CHECK(control.begin_step(traits, false) == gain);
+		if(i == 0) CHECK(gain == 0);
+		CHECK(positive.weights() == glm::vec2(0));
+		positive.credit(0.01f);
+		negative.credit(-0.01f);
+		control.credit(0.01f);
+	}
+	CHECK(control.weights() == glm::vec2(0));
+	CHECK(positive.weights() != glm::vec2(0));
+	CHECK(negative.weights() == -positive.weights());
+	VisualMotion child(43);
+	child.inherit(positive);
+	CHECK(child.weights() == positive.weights());
+	CHECK(child.begin_step(traits, true) == 0);
+}
+
+TEST_CASE(visual_motion_only_trains_autonomous_feeders)
+{
+	for(bool teachers : {false, true})
+	for(bool energy : {false, true})
+	for(auto type : {Agent::AgentType::FEEDER, Agent::AgentType::PREDATOR})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.teachers_enabled = teachers;
+		config.energy_reward_learning = energy;
+		config.visual_motion = VisualMotionMode::LEARN;
+		Simulation sim(0, 0, 100, config);
+		auto a = make_agent(type, glm::vec3(0), 90);
+		for(int i = 0; i < 60; ++i) a.update(sim);
+		CHECK(a.visual_weights() == glm::vec2(0));
+		a.consume_food_energy(20);
+		a.update(sim);
+		CHECK((a.visual_weights() != glm::vec2(0)) ==
+			(!teachers && energy && type == Agent::AgentType::FEEDER));
+		auto child = a.reproduce();
+		CHECK(child.visual_weights() == a.visual_weights());
+	}
+}
+
+TEST_CASE(linear_motion_accelerates_coasts_and_brakes_before_reversing)
+{
+	SimulationConfig config;
+	const auto direction = glm::normalize(glm::vec3(1, -1, 2));
+	glm::vec3 velocity(0);
+	auto step = [&](glm::vec3 request) {
+		const auto prior = velocity;
+		velocity = linear_motion::advance(prior, request, 1.0f, config);
+		CHECK(glm::length(velocity - prior) <= 0.050001f);
+		CHECK(glm::length(velocity) <= 1.000001f);
+		return glm::dot(velocity, direction);
+	};
+	CHECK_NEAR(step(direction), 0.05f, 1e-6f);
+	CHECK_NEAR(step(direction), 0.0975f, 1e-6f);
+	CHECK_NEAR(step(glm::vec3(0)), 0.0975f * 0.95f, 1e-6f);
+	for(int i = 0; i < 200; ++i) step(direction);
+	CHECK(step(-direction) > 0.94f);
+	for(int i = 0; i < 24; ++i) step(-direction);
+	CHECK(glm::dot(velocity, direction) < 0);
+	step(glm::vec3(0, 1, 0));
+}
+
+TEST_CASE(linear_limit_applies_to_both_species_and_visual_steering)
+{
+	for(bool teachers : {true, false})
+	for(auto type : {Agent::AgentType::FEEDER, Agent::AgentType::PREDATOR})
+	{
+		SimulationConfig config;
+		config.seed = 33;
+		config.teachers_enabled = teachers;
+		config.visual_motion = VisualMotionMode::LEARN;
+		config.worker_count = 1;
+		Simulation sim(0, 0, 100, config);
+		sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {8}, 42),
+			glm::mat4(1), type, 0.01f, 50, 4, 42);
+		sim.m_food.push_back({VEGETABLE, glm::vec3(0, 0, 10)});
+		auto& agent = sim.m_agents.front();
+		glm::vec3 prior(0);
+		for(int i = 0; i < 90; ++i)
+		{
+			sim.rebuild_spatial_grids();
+			agent.update(sim);
+			const auto step = glm::vec3(agent.m_transform[3] - agent.m_prev_transform[3]);
+			CHECK(glm::length(step - prior) <= config.max_linear_acceleration + 1e-5f);
+			CHECK(agent.m_brain.get_state() == agent.m_transform);
+			prior = step;
+		}
+	}
+}
+
+TEST_CASE(opponent_windows_only_start_on_sighting_and_credit_signed_outcomes)
+{
+	VisualMotion positive(42), negative(42), frozen(42);
+	for(int i = 0; i < 60; ++i)
+	{
+		CHECK(positive.begin_opponent_step(false, true) == 0);
+		positive.credit(1);
+	}
+	CHECK(positive.weights().x == 0);
+	for(int i = 0; i < 60; ++i)
+	{
+		const auto gain = positive.begin_opponent_step(i == 0, true);
+		CHECK(negative.begin_opponent_step(i == 0, true) == gain);
+		CHECK(frozen.begin_opponent_step(i == 0, false) == gain);
+		if(i > 0) CHECK(gain == 0);
+		positive.credit(i == 5 ? 1 : 0);
+		negative.credit(i == 5 ? -1 : 0);
+		frozen.credit(i == 5 ? 1 : 0);
+	}
+	CHECK(positive.weights().x != 0);
+	CHECK(negative.weights().x == -positive.weights().x);
+	CHECK(frozen.weights().x == 0);
+}
+
+TEST_CASE(opponent_response_excludes_same_species_and_starts_fresh_in_children)
+{
+	for(bool same_species : {true, false})
+	{
+		SimulationConfig config;
+		config.teachers_enabled = false;
+		config.opponent_motion = VisualMotionMode::LEARN;
+		config.worker_count = 1;
+		config.seed = 46;
+		Simulation sim(0, 0, 100, config);
+		for(int i = 0; i < 2; ++i)
+		{
+			const auto type = i == 0 || same_species ? Agent::AgentType::PREDATOR : Agent::AgentType::FEEDER;
+			auto pose = glm::mat4(1);
+			pose[3].x = i * 5.0f;
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {4}, 10), pose, type,
+				0.01f, 50, 4, 42 + i);
+		}
+		sim.tick();
+		const auto stats = sim.ecology_stats();
+		CHECK(stats.predator_motion.sightings == (same_species ? 0u : 1u));
+		CHECK(stats.feeder_motion.sightings == (same_species ? 0u : 1u));
+		for(auto& agent : sim.m_agents)
+		{
+			CHECK(agent.opponent_visible() != same_species);
+			CHECK(agent.opponent_weight() == 0);
+		}
+		for(int i = 0; i < 60; ++i) sim.tick();
+		for(auto& agent : sim.m_agents)
+		{
+			CHECK((agent.opponent_weight() == 0) == same_species);
+			auto child = agent.reproduce();
+			CHECK(child.opponent_weight() == agent.opponent_weight());
+			CHECK(!child.opponent_visible());
+		}
+	}
 }
 
 TEST_MAIN

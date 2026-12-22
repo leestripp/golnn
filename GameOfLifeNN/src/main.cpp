@@ -16,6 +16,7 @@
 #include <glibmm/main.h>
 #include <gtkmm/box.h>
 #include <gtkmm/label.h>
+#include <gtkmm/grid.h>
 #include <gtkmm/adjustment.h>
 #include <gtkmm/button.h>
 #include <gtkmm/scale.h>
@@ -30,6 +31,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <string_view>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -48,6 +51,56 @@ namespace
 		std::ostringstream text;
 		text << std::fixed << std::setprecision(digits) << value;
 		return text.str();
+	}
+
+	// Replay a headless pilot without changing normal interactive defaults.
+	template<typename T>
+	void read_setting(const char* name, T& setting, T minimum = 0)
+	{
+		const char* raw = std::getenv(name);
+		if(!raw) return;
+		const std::string_view value(raw);
+		T parsed{};
+		const auto result = std::from_chars(value.begin(), value.end(), parsed);
+		if(result.ec != std::errc{} || result.ptr != value.end() || parsed < minimum)
+		{
+			std::cerr << "Invalid " << name << '\n';
+			std::exit(EXIT_FAILURE);
+		}
+		setting = parsed;
+	}
+
+	SimulationConfig gui_config()
+	{
+		SimulationConfig config;
+		config.mixed_brains = true;
+		config.spread_initial_food = true;
+		if(const char* value = std::getenv("GOLNN_TEACHERS"))
+		{
+			const std::string_view mode(value);
+			if(mode == "off") config.teachers_enabled = false;
+			else if(mode != "on")
+			{
+				std::cerr << "GOLNN_TEACHERS must be on or off\n";
+				std::exit(EXIT_FAILURE);
+			}
+		}
+		const auto motion_mode = [&](const char* key) {
+			const char* raw = std::getenv(key);
+			if(!raw) return config.teachers_enabled ? VisualMotionMode::OFF : VisualMotionMode::LEARN;
+			const std::string_view mode(raw);
+			if(mode == "off") return VisualMotionMode::OFF;
+			if(mode == "explore") return VisualMotionMode::EXPLORE;
+			if(mode == "learn") return VisualMotionMode::LEARN;
+			std::cerr << key << " must be off, explore or learn\n";
+			std::exit(EXIT_FAILURE);
+		};
+		config.visual_motion = motion_mode("GOLNN_VISUAL_MOTION");
+		config.opponent_motion = motion_mode("GOLNN_OPPONENT_MOTION");
+		read_setting("GOLNN_SEED", config.seed);
+		read_setting("GOLNN_TEACHER_TICKS", config.state_teacher_ticks);
+		read_setting("GOLNN_RAMP_TICKS", config.state_autonomy_ramp_ticks, std::size_t{1});
+		return config;
 	}
 
 	std::size_t initial_agent_count()
@@ -92,6 +145,8 @@ private:
 	Gtk::Scale m_toxic_probability_scale;
 	Gtk::Scale m_food_lifetime_scale;
 	Gtk::Button m_pause_button;
+	std::array<Gtk::Label, 3> m_feeder_counts;
+	std::array<Gtk::Label, 3> m_predator_counts;
 	Gtk::Label m_cohesion_label;
 	Gtk::Label m_food_outcomes_label;
 	Gtk::Label m_survival_label;
@@ -128,7 +183,7 @@ private:
 
 Game::Game()
 	: m_app(Gtk::Application::create("com.lscppdev.golnn", Gio::Application::Flags::DEFAULT_FLAGS)),
-	m_simulation(initial_agent_count(), 50, 100.0f)
+	m_simulation(initial_agent_count(), 150, 100.0f, gui_config())
 {
 	m_app->signal_startup().connect(sigc::mem_fun(*this, &Game::on_startup));
 #ifdef GOLNN_HAS_VULKAN
@@ -152,7 +207,7 @@ void Game::on_startup()
 	m_content_box.set_expand(true);
 	setup_experiment_panel();
 	m_info_label.set_text("Controls: [W][A][S][D] Camera | [LMB+Drag] Look | [Shift] Sprint | "
-		"[E] Spawn Agents | [R] Spawn Food | [1/2/3] Brain Tier | [Esc] Quit");
+		"[E] Spawn Agents | [R] Spawn Food | [0] Mixed | [1/2/3] Brain Tier | [Esc] Quit");
 	m_info_label.set_wrap(true);
 	m_info_label.set_selectable(true);
 #ifdef GOLNN_HAS_VULKAN
@@ -385,6 +440,27 @@ void Game::setup_experiment_panel()
 	m_side_panel.append(*control_note);
 	m_side_panel.append(*Gtk::make_managed<Gtk::Separator>(Gtk::Orientation::HORIZONTAL));
 
+	add_section_heading("Population by brain size");
+	auto* grid = Gtk::make_managed<Gtk::Grid>();
+	grid->set_column_spacing(10);
+	grid->set_row_spacing(3);
+	const std::array names{"Small", "Medium", "Large"};
+	for(int row = 1; row <= 2; ++row)
+	{
+		auto* label = Gtk::make_managed<Gtk::Label>(row == 1 ? "Feeders" : "Predators");
+		label->set_xalign(0.0f);
+		grid->attach(*label, 0, row);
+	}
+	for(int i = 0; i < 3; ++i)
+	{
+		auto* header = Gtk::make_managed<Gtk::Label>(names[i]);
+		header->add_css_class("dim-label");
+		header->set_hexpand(true);
+		grid->attach(*header, i + 1, 0);
+		grid->attach(m_feeder_counts[i], i + 1, 1);
+		grid->attach(m_predator_counts[i], i + 1, 2);
+	}
+	m_side_panel.append(*grid);
 	add_section_heading("Live measurements");
 	for(Gtk::Label* label : {&m_cohesion_label, &m_food_outcomes_label, &m_survival_label, &m_learning_label})
 	{
@@ -403,6 +479,12 @@ void Game::setup_experiment_panel()
 
 void Game::update_experiment_metrics(const EcologyStats& stats)
 {
+	for(std::size_t i = 0; i < m_feeder_counts.size(); ++i)
+	{
+		const auto tier = static_cast<std::size_t>(BrainTier::SMALL) + i;
+		m_feeder_counts[i].set_text(std::to_string(stats.feeder_tiers[tier]));
+		m_predator_counts[i].set_text(std::to_string(stats.predator_tiers[tier]));
+	}
 	m_cohesion_label.set_text(
 		"Cohesion\nMean nearest feeder: "
 		+ (stats.feeders > 1 ? fixed_number(stats.mean_feeder_nearest_distance) + " units" : "—")
@@ -573,6 +655,7 @@ bool Game::on_key_pressed(const guint keyval, guint, Gdk::ModifierType)
 		case GDK_KEY_d: case GDK_KEY_D: m_key_d = true; break;
 		case GDK_KEY_Shift_L:
 		case GDK_KEY_Shift_R: m_key_shift = true; break;
+		case GDK_KEY_0: m_simulation.select_mixed_brains(); break;
 		case GDK_KEY_1: m_simulation.set_brain_tier(BrainTier::SMALL); break;
 		case GDK_KEY_2: m_simulation.set_brain_tier(BrainTier::MEDIUM); break;
 		case GDK_KEY_3: m_simulation.set_brain_tier(BrainTier::LARGE); break;
@@ -629,7 +712,7 @@ bool Game::on_timer_tick()
 		" Graze " + std::to_string(stats.state_counts[5]) +
 		" Explore " + std::to_string(stats.state_counts[6]) +
 		" Investigate " + std::to_string(stats.state_counts[7]) +
-		" | Next brain " + std::string(brain_tier_name(snapshot->selected_brain_tier)) +
+		" | Next brain " + std::string(snapshot->mixed_brains ? "mixed" : brain_tier_name(snapshot->selected_brain_tier)) +
 		" [S " + std::to_string(stats.brain_tier_counts[static_cast<std::size_t>(BrainTier::SMALL)]) +
 		" M " + std::to_string(stats.brain_tier_counts[static_cast<std::size_t>(BrainTier::MEDIUM)]) +
 		" L " + std::to_string(stats.brain_tier_counts[static_cast<std::size_t>(BrainTier::LARGE)]) + "]"

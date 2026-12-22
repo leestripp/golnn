@@ -1,4 +1,6 @@
 #include "Agent.h"
+#include "AngularMotion.h"
+#include "LinearMotion.h"
 #include "Simulation.h"
 #include "lsRNN.h"
 
@@ -37,7 +39,8 @@ Agent::Agent(ls3DRNN brain, const glm::mat4& initial_transform, AgentType type, 
 	m_food_pos(0.0f),
 	m_threat_pos(0.0f),
 	m_brain_tier(brain_tier),
-	m_energy_decay_rate(FEEDER_ENERGY_DECAY),
+	m_visual_motion(random_seed),
+	m_opponent_motion(random_seed ^ 0xc2b2ae35u),
 	m_rng(random_seed),
 	m_state_brain_hidden_dim(state_hidden_dim == 0 ? random_state_neuron_count(m_rng) : state_hidden_dim),
 	m_state_brain(STATE_BRAIN_INPUT_DIM, m_state_brain_hidden_dim, NUM_STATES, Task::CLASSIFICATION, m_rng()),
@@ -75,15 +78,25 @@ Agent::Agent(ls3DRNN brain, const glm::mat4& initial_transform, AgentType type, 
 	// Synchronize the brain's internal state with the agent's initial transform.
 	m_brain.set_state(m_transform);
 	
-	// Set initial base color and metabolism based on type
+	// Cache catalog size once. Custom test brains retain the flat baseline.
+	if(m_brain_tier != BrainTier::CUSTOM)
+	{
+		const auto hidden_count = [](BrainTier tier) {
+			auto count = ::state_hidden_dim(tier);
+			for(auto width : movement_hidden_dims(tier)) count += width;
+			return count;
+		};
+		const auto small = hidden_count(BrainTier::SMALL);
+		m_extra_neurons = std::max(small, hidden_count(m_brain_tier)) - small;
+	}
+
+	// Set initial base color based on type
 	if(m_type == AgentType::PREDATOR)
 	{
 		m_base_color = {1.0f, 1.0f, 0.0f}; // Yellow
-		m_energy_decay_rate = PREDATOR_ENERGY_DECAY;
 	} else
 	{
 		m_base_color = {0.0f, 0.0f, 1.0f}; // Deep Blue
-		m_energy_decay_rate = FEEDER_ENERGY_DECAY;
 	}
 }
 
@@ -102,7 +115,9 @@ bool Agent::prepare_update(const Simulation& world)
 	m_velocity = (glm::vec3(m_transform[3]) - glm::vec3(m_prev_transform[3])) / MAX_SPEED;
 	m_age++;
 	food_policy.advance(world.get_config().energy_reward_learning);
-	m_energy -= metabolic_energy_decay(world);
+	// Thermoregulation saves body heat only. Both species pay neural upkeep.
+	m_energy -= metabolic_energy_decay(world) + static_cast<float>(m_extra_neurons)
+		* std::max(0.0f, world.get_config().energy_per_extra_neuron);
 	learn_from_energy_reward(world, m_energy - m_previous_tick_energy);
 	// Credit the last sampled action before updating either policy.
 	if(m_gradient_accumulation_step >= BATCH_SIZE)
@@ -116,7 +131,9 @@ bool Agent::prepare_update(const Simulation& world)
 	if(isDead()) return false;
 
 	m_prev_transform = m_transform;
-	if(m_age > static_cast<int>(world.get_config().state_teacher_ticks)
+	m_teachers_enabled = world.get_config().teachers_enabled;
+	if(!m_teachers_enabled) m_autonomy = 1.0f;
+	else if(m_age > static_cast<int>(world.get_config().state_teacher_ticks)
 		&& world.get_config().state_autonomy_ramp_ticks > 0)
 	{
 		m_autonomy = std::min(1.0f, m_autonomy
@@ -124,7 +141,7 @@ bool Agent::prepare_update(const Simulation& world)
 	}
 	std::vector<float>& perception_vector = perceive(world);
 	perception_vector[perception::AUTONOMY] = m_autonomy;
-	const State teacher_state = update_state_transitions(world);
+	const State teacher_state = m_teachers_enabled ? update_state_transitions(world) : m_state;
 	m_state = teacher_state;
 	std::fill(perception_vector.begin() + perception::STATE_ONE_HOT,
 		perception_vector.begin() + perception::STATE_ONE_HOT + NUM_STATES, 0.0f);
@@ -140,7 +157,7 @@ bool Agent::prepare_update(const Simulation& world)
 		perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
 		prepare_brain_target(perception_vector);
 	}
-	train_state_brain(teacher_state);
+	if(m_teachers_enabled) train_state_brain(teacher_state);
 	prepare_movement_input(world);
 	m_movement_pending = true;
 	return true;
@@ -200,11 +217,11 @@ void Agent::consume_food_energy(const float amount)
 
 float Agent::metabolic_energy_decay(const Simulation& world)
 {
-	if(m_type != AgentType::FEEDER) return m_energy_decay_rate;
+	if(m_type == AgentType::PREDATOR) return std::max(0.0f, world.get_config().predator_basal_cost);
 	const SimulationConfig& config = world.get_config();
 	const std::size_t neighbour_cap = config.feeder_group_energy_neighbor_cap;
 	if(config.feeder_group_max_energy_saving <= 0.0f || neighbour_cap == 0
-		|| config.feeder_group_energy_radius <= 0.0f) return m_energy_decay_rate;
+		|| config.feeder_group_energy_radius <= 0.0f) return FEEDER_ENERGY_DECAY;
 
 	// This is an environmental heat-sharing effect, not a behaviour rule. Close
 	// neighbours contribute more warmth and the total saving is deliberately capped.
@@ -226,7 +243,17 @@ float Agent::metabolic_energy_decay(const Simulation& world)
 	const float capped_warmth = std::min(warmth, static_cast<float>(neighbour_cap));
 	const float saving = config.feeder_group_max_energy_saving
 		* capped_warmth / static_cast<float>(neighbour_cap);
-	return m_energy_decay_rate * (1.0f - saving);
+	return FEEDER_ENERGY_DECAY * (1.0f - saving);
+}
+
+void Agent::clear_policy_credit()
+{
+	m_policy_action_pending = false;
+	m_movement_action_pending = false;
+	m_visual_motion.discard_pending();
+	m_opponent_motion.discard_pending();
+	m_state_brain.clear_policy_trace();
+	m_brain.clear_policy_trace();
 }
 
 void Agent::learn_from_energy_reward(const Simulation& world, const float energy_delta)
@@ -240,12 +267,15 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 	m_energy_reward_baseline = baseline_decay * m_energy_reward_baseline
 		+ (1.0f - baseline_decay) * m_last_energy_reward;
 
-	if(config.energy_reward_learning && m_policy_action_pending)
+	m_visual_motion.credit(m_last_energy_reward);
+	m_opponent_motion.credit(m_last_energy_reward);
+	const float decay = std::clamp(config.energy_trace_decay, 0.0f, 0.9999f);
+	if(config.energy_reward_learning)
 	{
-		m_state_brain.credit_last_action(m_previous_policy_input, m_previous_policy_action,
-			m_last_energy_advantage * config.energy_reward_learning_rate);
+		m_state_brain.credit_policy_trace(m_previous_policy_input, m_previous_policy_action,
+			m_policy_action_pending, m_last_energy_advantage * config.energy_reward_learning_rate, decay);
 	}
-	if(config.energy_reward_learning && m_movement_action_pending && m_type == AgentType::PREDATOR)
+	if(config.energy_reward_learning && m_movement_action_pending && !has_movement_teacher_target())
 	{
 		// Recreate the exact command + transform input that produced the action.
 		// The brain's present hidden state is restored immediately afterwards.
@@ -253,7 +283,7 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 		m_brain.set_state(m_previous_movement_state);
 		m_brain.policy_gradient_step(m_previous_movement_input, m_previous_movement_action,
 			config.movement_policy_translation_stddev, config.movement_policy_rotation_stddev,
-			m_last_energy_advantage * config.energy_reward_learning_rate);
+			m_last_energy_advantage * config.energy_reward_learning_rate, decay);
 		m_brain.set_state(present_state);
 	}
 	m_policy_action_pending = false;
@@ -263,20 +293,47 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 void Agent::finish_update(const Simulation& world)
 {
 	if(!m_movement_pending) return;
-	if(m_type == AgentType::PREDATOR)
+	if(!has_movement_teacher_target())
 	{
 		m_previous_movement_input = m_movement_input;
 		m_previous_movement_state = m_transform;
+		const auto mode = world.get_config().visual_motion;
+		glm::vec3 bias(0);
+		if(m_type == AgentType::FEEDER && mode != VisualMotionMode::OFF)
+		{
+			const auto i = perception::PLANT_VISUAL;
+			const auto j = perception::FOOD_DIRECTION;
+			const float gain = m_visual_motion.begin_step({m_movement_input[i], m_movement_input[i+1]},
+				mode == VisualMotionMode::LEARN && world.get_config().energy_reward_learning);
+			bias = gain * glm::vec3(m_movement_input[j], m_movement_input[j+1], m_movement_input[j+2]);
+		}
+		const auto opponent = world.get_config().opponent_motion;
+		if(!m_teachers_enabled && opponent != VisualMotionMode::OFF)
+		{
+			const auto j = perception::THREAT_DIRECTION;
+			const float gain = m_opponent_motion.begin_opponent_step(m_opponent_visible,
+				opponent == VisualMotionMode::LEARN && world.get_config().energy_reward_learning);
+			bias += gain * glm::vec3(m_movement_input[j], m_movement_input[j+1], m_movement_input[j+2]);
+		}
 		m_transform = m_brain.process_policy_step(m_movement_input, MAX_SPEED,
 			world.get_config().movement_policy_translation_stddev,
-			world.get_config().movement_policy_rotation_stddev, m_rng, m_previous_movement_action);
-		m_movement_action_pending = true;
+			world.get_config().movement_policy_rotation_stddev, m_rng, m_previous_movement_action, bias);
+		m_movement_action_pending = world.get_config().energy_reward_learning;
 	}
 	else m_transform = m_brain.process_step(m_movement_input, MAX_SPEED);
 
+	angular_motion::advance(m_prev_transform, m_transform, m_angular_velocity, world.get_config());
 	m_gradient_accumulation_step++;
 
 	glm::vec3 current_pos = m_transform[3];
+	if(world.get_config().linear_inertia)
+	{
+		const glm::vec3 origin = m_prev_transform[3];
+		// m_velocity comes from the last clamped displacement, so no
+		// outward speed accumulates while the agent pushes against a wall.
+		current_pos = origin + linear_motion::advance(m_velocity * MAX_SPEED,
+			current_pos - origin, MAX_SPEED, world.get_config());
+	}
 	const float half_world_size = world.m_world_size / 2.0f;
 	current_pos.x = std::clamp(current_pos.x, -half_world_size, half_world_size);
 	current_pos.y = std::clamp(current_pos.y, -half_world_size, half_world_size);
@@ -314,7 +371,8 @@ void Agent::prepare_movement_input(const Simulation& world)
 	const auto inverse = glm::conjugate(glm::normalize(glm::quat_cast(glm::mat3(m_transform))));
 	for(const auto index : {perception::FOOD_DIRECTION, perception::THREAT_DIRECTION,
 		perception::FRIEND_DIRECTION, perception::SCENT_DIRECTION, perception::SOUND_DIRECTION,
-		perception::BOUNDARY_DIRECTION, perception::VELOCITY, perception::GOAL_DIRECTION})
+		perception::BOUNDARY_DIRECTION, perception::VELOCITY, perception::GOAL_DIRECTION,
+		perception::MEAL_OFFSET})
 	{
 		const auto local = inverse * glm::vec3(m_perception[index], m_perception[index + 1], m_perception[index + 2]);
 		m_movement_input[index] = local.x;
@@ -327,6 +385,13 @@ void Agent::prepare_movement_input(const Simulation& world)
 	m_movement_input[perception::THREAT_DISTANCE] /= std::max(visual_radius(world, config.opponent_vision_radius), 1e-6f);
 	m_movement_input[perception::FRIEND_DISTANCE] /= std::sqrt(FRIEND_DETECTION_RADIUS_SQ);
 	m_brain.set_position_scale(1.0f / std::max(world.m_world_size * 0.5f, 1e-6f));
+}
+
+void Agent::remember_meal(glm::vec3 position, float outcome)
+{
+	m_meal_position = position;
+	m_meal_outcome = outcome;
+	m_meal_ticks = MEAL_MEMORY_TICKS;
 }
 
 // Gathers sensory information in a small number of spatial-grid visits. Vision
@@ -353,6 +418,7 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 	float min_follow_dist_sq = FRIEND_DETECTION_RADIUS_SQ;
 	float min_threat_dist_sq = std::numeric_limits<float>::max();
 	m_found_threat = false;
+	m_opponent_visible = false;
 	bool found_follow = false;
 	m_found_food = false;
 	float friendly_agent_count = 0.0f;
@@ -410,32 +476,16 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 			{
 				min_threat_dist_sq = dist_sq;
 				closest_threat_pos = other_pos;
+				m_opponent_visible = true;
 				m_found_threat = true;
-			}
-		});
-		world.m_feeder_grid.visit(agent_pos, std::sqrt(FRIEND_DETECTION_RADIUS_SQ), [&](const std::size_t i) {
-			const Agent& other = world.m_agents[i];
-			if(&other == this) return;
-			const glm::vec3 other_pos = world.sensed_agent_transform(i)[3];
-			const glm::vec3 offset = other_pos - agent_pos;
-			const float dist_sq = glm::length2(offset);
-			if(dist_sq < DENSITY_RADIUS_SQ) ++friendly_agent_count;
-			if(dist_sq < min_follow_dist_sq && sees(offset))
-			{
-				min_follow_dist_sq = dist_sq;
-				closest_follow_pos = other_pos;
-				found_follow = true;
 			}
 		});
 	}
 	else
 	{
 		glm::vec3 closest_feeder_prey_pos(0.0f);
-		glm::vec3 closest_predator_prey_pos(0.0f);
 		float min_feeder_prey_dist_sq = std::numeric_limits<float>::max();
-		float min_predator_prey_dist_sq = std::numeric_limits<float>::max();
 		bool found_feeder_prey = false;
-		bool found_predator_prey = false;
 
 		// Prey vision and prey scent share one feeder-grid visit.
 		world.m_feeder_grid.visit(agent_pos, std::max(detection_radius, scent_radius), [&](const std::size_t i) {
@@ -460,34 +510,30 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 				found_feeder_prey = true;
 			}
 		});
-		world.m_predator_grid.visit(agent_pos, std::max(detection_radius, std::sqrt(DENSITY_RADIUS_SQ)), [&](const std::size_t i) {
-			const Agent& other = world.m_agents[i];
-			if(&other == this) return;
-			const glm::vec3 other_pos = world.sensed_agent_transform(i)[3];
-			const glm::vec3 offset = other_pos - agent_pos;
-			const float dist_sq = glm::length2(offset);
-			if(dist_sq < DENSITY_RADIUS_SQ) ++hostile_agent_count;
-			if(dist_sq < detection_radius_sq && dist_sq < min_predator_prey_dist_sq && sees(offset))
-			{
-				min_predator_prey_dist_sq = dist_sq;
-				closest_predator_prey_pos = other_pos;
-				found_predator_prey = true;
-			}
-		});
-
 		if(found_feeder_prey)
 		{
 			closest_threat_pos = closest_feeder_prey_pos;
+			m_opponent_visible = true;
 			min_threat_dist_sq = min_feeder_prey_dist_sq;
 			m_found_threat = true;
 		}
-		else if(found_predator_prey)
-		{
-			closest_threat_pos = closest_predator_prey_pos;
-			min_threat_dist_sq = min_predator_prey_dist_sq;
-			m_found_threat = true;
-		}
 	}
+
+	const auto& friends = m_type == AgentType::FEEDER ? world.m_feeder_grid : world.m_predator_grid;
+	friends.visit(agent_pos, std::sqrt(FRIEND_DETECTION_RADIUS_SQ), [&](const std::size_t i) {
+		const Agent& other = world.m_agents[i];
+		if(&other == this) return;
+		const glm::vec3 other_pos = world.sensed_agent_transform(i)[3];
+		const glm::vec3 offset = other_pos - agent_pos;
+		const float dist_sq = glm::length2(offset);
+		if(dist_sq < DENSITY_RADIUS_SQ) ++friendly_agent_count;
+		if(dist_sq < min_follow_dist_sq && sees(offset))
+		{
+			min_follow_dist_sq = dist_sq;
+			closest_follow_pos = other_pos;
+			found_follow = true;
+		}
+	});
 
 	if(m_found_food) m_food_pos = closest_food_pos;
 	if(m_found_threat) m_threat_pos = closest_threat_pos;
@@ -592,6 +638,26 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 	values[perception::HEADING + 1] = agent_fwd.y;
 	values[perception::HEADING + 2] = agent_fwd.z;
 	values[perception::ENERGY_TREND] = std::clamp(m_energy_trend, -1.0f, 1.0f);
+	if(m_type == AgentType::FEEDER)
+	{
+		// A novel or absent profile has zero estimated value. Both personal
+		// experience and witnessing can change the estimate for future plants.
+		const auto estimate = [&](std::size_t channel) {
+			return 2.0f * food_policy.probability({values[channel], values[channel + 1]}) - 1.0f;
+		};
+		values[perception::VISUAL_ESTIMATE] = estimate(perception::PLANT_VISUAL);
+		values[perception::ODOR_ESTIMATE] = estimate(perception::PLANT_ODOR);
+		if(!config.energy_reward_learning || config.observation_strength <= 0) m_meal_ticks = 0;
+		if(m_meal_ticks > 0)
+		{
+			const float freshness = static_cast<float>(m_meal_ticks--) / MEAL_MEMORY_TICKS;
+			const glm::vec3 offset = m_meal_position - agent_pos;
+			const float scale = std::max({1.0f, config.scent_radius, glm::length(offset)});
+			for(int i = 0; i < 3; ++i)
+				values[perception::MEAL_OFFSET + i] = freshness * offset[i] / scale;
+			values[perception::MEAL_OUTCOME] = freshness * m_meal_outcome;
+		}
+	}
 	values[perception::AUTONOMY] = m_autonomy;
 	return values;
 }
@@ -621,7 +687,7 @@ Agent::State Agent::update_state_transitions(const Simulation& /* world */)
 // constructs any target and use continuous energy-policy learning instead.
 void Agent::prepare_brain_target(std::vector<float>& perception_vector)
 {
-	if(m_type == AgentType::PREDATOR)
+	if(!has_movement_teacher_target())
 	{
 		// Do not leak a supervised pursuit/meat goal through teacher-goal input
 		// channels either. Prey and meat remain available as neutral senses.
@@ -888,6 +954,29 @@ bool Agent::canReproduce() const {
 	}
 }
 
+void Agent::restart_trial(const Simulation& world, const glm::mat4& start, std::uint32_t seed)
+{
+	// As at the start of a normal tick, settle the previous action before
+	// resetting energy. A terminal meal must not disappear or reward a reset.
+	if(m_gradient_accumulation_step > 0)
+	{
+		m_energy -= metabolic_energy_decay(world);
+		learn_from_energy_reward(world, m_energy - m_previous_tick_energy);
+		m_brain.apply_and_clear_gradients(m_learning_rate, m_gradient_accumulation_step);
+		m_state_brain.apply_and_clear_gradients(m_learning_rate, m_gradient_accumulation_step);
+	}
+	Agent fresh(std::move(m_brain), start, m_type, m_learning_rate, -1.0f,
+		m_state_brain_hidden_dim, seed, m_brain_tier);
+	fresh.m_state_brain = std::move(m_state_brain);
+	fresh.m_state_brain.reset_state();
+	fresh.clear_policy_credit();
+	fresh.food_policy.inherit(food_policy);
+	fresh.m_visual_motion.inherit(m_visual_motion);
+	fresh.m_opponent_motion.inherit(m_opponent_motion);
+	fresh.m_autonomy = m_autonomy;
+	*this = std::move(fresh);
+}
+
 Agent Agent::reproduce() {
 	// Halve parent's energy for the child
 	m_energy /= 2.0f;
@@ -919,9 +1008,12 @@ Agent Agent::reproduce() {
 	child.m_state_brain = m_state_brain;
 	child.m_state_brain.reset_state();
 	child.m_state_brain.clear_gradients();
+	child.clear_policy_credit();
 	child.m_state_brain.mutate(MUTATION_RATE, MUTATION_AMOUNT, m_rng);
 	child.m_autonomy = m_autonomy;
 	child.food_policy.inherit(food_policy);
+	child.m_visual_motion.inherit(m_visual_motion);
+	child.m_opponent_motion.inherit(m_opponent_motion);
 	
 	return child;
 }
@@ -930,16 +1022,23 @@ state_checksum::type Agent::checksum() const
 {
 	auto hash = state_checksum::initial;
 	food_policy.checksum(hash);
+	m_visual_motion.checksum(hash);
+	m_opponent_motion.checksum(hash);
 	state_checksum::add(hash, m_brain.checksum());
 	state_checksum::add(hash, m_state_brain.checksum());
+	state_checksum::add(hash, static_cast<std::uint64_t>(m_meal_ticks));
+	if(m_meal_ticks > 0)
+		for(float value : {m_meal_position.x, m_meal_position.y, m_meal_position.z, m_meal_outcome})
+			state_checksum::add(hash, value);
 	for(const glm::mat4* transform : {&m_transform, &m_prev_transform})
 	{
 		for(int column = 0; column < 4; ++column)
 			for(int row = 0; row < 4; ++row)
 				state_checksum::add(hash, (*transform)[column][row]);
 	}
-	for(const float value : {m_energy, m_energy_decay_rate, m_learning_rate,
-		m_energy_trend, m_previous_tick_energy, m_velocity.x, m_velocity.y, m_velocity.z, m_autonomy,
+	for(const float value : {m_energy, m_learning_rate,
+		m_angular_velocity.x, m_angular_velocity.y, m_angular_velocity.z,
+	m_energy_trend, m_previous_tick_energy, m_velocity.x, m_velocity.y, m_velocity.z, m_autonomy,
 		m_last_energy_reward, m_last_energy_advantage, m_energy_reward_baseline})
 		state_checksum::add(hash, value);
 	state_checksum::add(hash, std::span<const float>(m_previous_policy_input));

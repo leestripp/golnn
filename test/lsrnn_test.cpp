@@ -174,4 +174,31 @@ TEST_CASE(online_credit_matches_backprop_on_the_actual_last_transition)
 	CHECK(online.checksum() == reference.checksum());
 }
 
+TEST_CASE(delayed_state_credit_decays_across_exploration_and_optimizer_steps)
+{
+	const vector<float> input{1, 0};
+	for(float sign : {-1.0f, 1.0f})
+	{
+		lsRNN traced(2, 4, 2, Task::CLASSIFICATION, 41);
+		auto reference = traced;
+		traced.advance_state(input);
+		reference.advance_state(input);
+		traced.credit_policy_trace(input, 1, true, 0.0f, 0.5f);
+		traced.apply_and_clear_gradients(0.1f, 1);
+		auto cleared = traced;
+		cleared.clear_policy_trace();
+		const auto before = cleared.checksum();
+		cleared.credit_policy_trace({}, 0, false, sign, 0.5f);
+		CHECK(cleared.checksum() == before);
+		traced.credit_policy_trace({}, 0, false, 0.0f, 0.5f);
+		traced.credit_policy_trace({}, 0, false, sign, 0.5f);
+		reference.credit_last_action(input, 1, sign * 0.125f);
+		traced.apply_and_clear_gradients(0.1f, 1);
+		reference.apply_and_clear_gradients(0.1f, 1);
+		const auto actual = traced.advance_state(input);
+		const auto expected = reference.advance_state(input);
+		CHECK_NEAR(actual[1], expected[1], 1e-6f);
+	}
+}
+
 TEST_MAIN

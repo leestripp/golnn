@@ -1,6 +1,6 @@
 # Shared hunger and overeating: 15,000-tick results
 
-> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
+> **Historical study.** This report describes an earlier simulation. Its settings, schema and results belong to the [predator archive](README.md). For the current model and run commands, see the [experiment guide](../README.md). Keep these results separate from the v5 stock run.
 
 ## Frozen model
 
@@ -8,12 +8,12 @@ Both feeders and predators receive `hunger = clamp(1 - energy / healthy_reserve,
 
 Both types use identity-anchored rotations, 0.02/tick basal metabolism, and 0.02 energy per accepted world unit. Predation is the original conserved 5-for-5 transfer; meat and vegetation provide 50. Original adaptive regrowth, fleeing, and reproduction thresholds remain.
 
-Command:
+Original command for the historical build, shown with a fresh output path
 
 ```sh
 python3 tools/ab_experiment.py --ticks 15000 --seeds 20 --workers 12 \
   --brain-tier small --variants baseline,learning_only --propulsion-cost 0.02 \
-  --output experiments/predator-policy/small-hunger-15000.csv
+  --output build/historical-hunger-recheck.csv
 ```
 
 ## Result: negative for survival and learned food outcomes

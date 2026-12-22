@@ -1,137 +1,45 @@
 <!-- monkeybyte:type: cpp -->
 
-> **Core experiment:** Determine whether agents can learn behavior from sensors and energy preservation—not by programmatically forcing the behavior we want to observe. Hunger and satiation are valid shared sensory/energy features for both predators and prey. Teacher rules are supervision/baselines, never evidence of autonomous learning. Freeze hypotheses and settings before full experiments, and report negative results; never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding, flocking, or another preferred behavior.
-
-
 # AGENTS.md — GameOfLifeNN
 
-Guidance for AI coding agents working in this repository.
+Work on `main`. Use `build/` for routine development, tests and benchmarks. See [the v0.11.0 handoff](HANDOFF.md) for the current baseline and next experiments.
 
-## Project Overview
+**Core experiment.** Test what agents learn from sensors and energy preservation. Hunger and satiation are shared physiological inputs. Keep teacher supervision separate from evidence of autonomous learning. Freeze hypotheses and settings before full experiments, retain negative findings and never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding or flocking.
 
-**GameOfLifeNN** (binary: `golnn`, v0.10.1) is an Artificial Life (A-Life) simulation
-written in C++23. Autonomous 3D agents with evolving Recurrent Neural Network (RNN)
-"brains" compete for food, reproduce with mutation, and adapt over generations in a
-bounded OpenGL-rendered world. The goal is emergent behavior (flocking, pursuit-evasion,
-population dynamics) from simple rules plus natural selection.
+## Start here
 
-New agents use standardized small/medium/large tiers from `BrainCatalog.h`; mixed
-tier populations are supported and offspring inherit their parent's tier.
+- [User guide](Readme.md) covers installation, controls and history. [Model reference](docs/model.md) documents the tick, neural inputs, energy and interactions.
+- [Experiment guide](experiments/README.md) distinguishes telemetry, controls and archived model generations. [Research plan](plan.md) tracks outstanding work.
+- The stock run on seed 1073256351 ended with 904 feeders at tick 10,394. Predators were gone by tick 4,800. Clustering and population-level food discrimination require controlled follow-up.
 
-Each agent has a **dual-brain architecture**:
+## Architecture
 
-- `ls3DRNN` — custom RNN controlling 3D movement/orientation; its hidden state is the
-  agent's 4x4 transformation matrix. Teacher-forced on *direction vectors* from sensory
-  input (never absolute positions).
-- `lsRNN` — standard RNN that selects the high-level behavioral state (`IDLE`, `ROAM`,
-  `HUNT`, `FLEE`) from inputs like energy level and distances to food/enemies.
+The GUI defaults to balanced mixed batches. Headless defaults retain the small-tier seeded path. Use `--brain-tier mixed` to compare size groups. Keep tier selection separate from inheritance and track both species in snapshots and CSVs.
 
-Agent types: **Feeders** (blue, eat vegetation, flee predators) and **Predators**
-(yellow, hunt feeders; fallback to meat, then each other). Dead feeders drop `MEAT`
-food inside world bounds. Vegetation uses bounded adaptive regrowth by default
-(with the original fixed-timer mode available in `SimulationConfig`).
+The C++23 core runs independently of GTK. Each agent owns an eight-state recurrent policy and a movement network with a 4×4 transform as hidden state. Feeders also use a two-weight bite predictor. Offspring inherit the parent's tier, mutated neural policies, autonomy and food weights. Clear hidden decision memory, gradients and pending credit. Synchronize the newborn's pose, previous pose and movement state after clamping.
 
-## Tech Stack
+Feeder movement receives supervision throughout life. Predator movement learns from sampled action outcomes. The state teacher supplies ROAM only to predators. Predators attack nearby feeders before eating meat. They cannot attack other predators. Dead feeders can leave meat inside world bounds. Bounded adaptive regrowth is the default.
 
-| Area      | Technology                                   |
-|-----------|----------------------------------------------|
-| Language  | C++23 (`CMAKE_CXX_STANDARD 23`, required)    |
-| GUI       | gtkmm-4.0 (windowing, event controllers)     |
-| Graphics  | OpenGL + GLEW, custom GTK OpenGL widget      |
-| Math      | GLM (header-only)                            |
-| Signals   | libsigc++-3.0                                |
-| Audio     | OpenAL (found by CMake, currently unused in sources) |
-| Build     | CMake (min 3.28) + pkg-config                |
-| Static analysis | cppcheck (custom `cppcheck` target)      |
+## Build and verification
 
-## Dependencies (Debian/Ubuntu)
+Use CMake 3.28+, a C++23 compiler, pkg-config, GLM and cppcheck. The GUI needs gtkmm-4.0, sigc++-3.0, GLEW and OpenGL. Vulkan and Wayland client support are conditional. See [installation packages](Readme.md#build-and-run).
 
-```bash
-sudo apt-get install build-essential cmake pkg-config cppcheck \
-     libgtkmm-4.0-dev libsigc++-3.0-dev libglew-dev libglm-dev libopenal-dev
-```
-
-## Build, Run, Verify
-
-```bash
-# Configure & build (CMakePresets.json: default/debug/release/asan/ubsan/tsan)
+```sh
 cmake --preset default
 cmake --build --preset default -j
-# After moving the checkout, discard absolute-path cache state:
-cmake --fresh --preset default
-
-# Headless benchmark — no display needed: ticks agents food world
+ctest --test-dir build --output-on-failure
+./build/golnn_motor
 ./build/golnn_bench 300 1000 500 100 --samples 3 --seed 42 --workers 12
-# Add --fixed-food for original regrowth, --telemetry run.csv for ecology data
-
-# Smoke test (CTest): constructs a Simulation and ticks it 100x
-ctest --test-dir build
-
-# Sanitizer builds run the same test
-cmake --preset asan && cmake --build --preset asan && ctest --test-dir build-asan
-
-# Run the GUI simulation (requires a display / GL context)
 ./build/GameOfLifeNN/golnn
-
-# Static analysis (custom target; CPPCHECK_EXITCODE=2 set on the target)
-cmake --build --target cppcheck
+cmake --build build --target cppcheck
 ```
 
-- Default preset is `Release` (`-O3`); `Debug` adds `-g`; `asan`/`ubsan`/`tsan` enable
-  the sanitizers for the core library, bench, and test.
-- Verification = warning-clean build (warnings are errors in spirit) + the
-  full CTest suite (`smoke` + per-component unit tests) + `golnn_bench` A/B
-  for performance work.
-- `cppcheck` is a `REQUIRED` find_program at configure time — configure fails without it.
-
-## CMake Targets
-
-- `golnn_core` — static library with the full simulation (`GameOfLifeNN/src/Agent.cpp`,
-  `Simulation.cpp`, `SpatialGrid.cpp`, `lsRNN/`, `ls3DRNN/`). No GUI deps; C++23.
-- `golnn_bench` — headless benchmark executable (repo-root `bench/bench.cpp`),
-  links only `golnn_core`. Run: `./build/golnn_bench <ticks> <agents> <food> <world>`.
-- `golnn` — the GTK GUI executable (same sources as before + `main.cpp`, ls3DGraph,
-  ls3DNNHelpers, lsStatistics), built only when gtkmm/OpenGL are found
-  (`GameOfLifeNN/CMakeLists.txt`). Links: `${GTKMM_LIBRARIES}`, `${SIGC_LIBRARIES}`,
-  `GLEW::glew`, `OpenGL::GL`.
-- `golnn_smoke_test` — CTest-registered smoke test (repo-root `test/smoke_test.cpp`).
-- `golnn_test_spatial_grid`, `golnn_test_lsrnn`, `golnn_test_ls3drnn`,
-  `golnn_test_lsvec_tokenizer`, `golnn_test_agent`, `golnn_test_determinism`,
-  `golnn_test_thread_pool`, `golnn_test_ecology`, `golnn_test_render_snapshot` —
-  unit tests (repo-root `test/`), each a separate
-  CTest entry. They use the framework-free harness in `test/test_framework.h`
-  (`TEST_CASE`/`CHECK`/`CHECK_NEAR`/`TEST_MAIN`); add new component tests the
-  same way and register them with `add_test`.
-- `golnn-warnings` — INTERFACE target carrying the extended warning flags, linked
-  into `golnn_core`/`golnn_bench` (GUI target pending a warning-clean pass).
-- `cppcheck` — custom static-analysis target (root `CMakeLists.txt`).
-- Sources are listed explicitly per target (no GLOB) — new files must be added to
-  `coreSources` / the GUI target in `GameOfLifeNN/CMakeLists.txt`.
-
-## Project Structure
-
-```
-CMakeLists.txt            # Root: deps, flags, cppcheck target, add_subdirectory
-GameOfLifeNN/
-  CMakeLists.txt          # Defines the golnn executable
-  src/
-    main.cpp              # Entry point: GTK app/window, main loop, camera controls
-    Agent.h / Agent.cpp   # Agent attributes, brains, perceive-think-act cycle
-    Simulation.h/.cpp     # World state, spawning, interactions, regrow timer
-    SpatialGrid.h/.cpp    # Uniform spatial hash grid for O(k) proximity queries
-    bench/bench.cpp       # Headless benchmark: ticks/sec at N agents (repo root)
-    test/                 # CTest smoke test + per-component unit tests
-    ls3DGraph/            # Custom GTK OpenGL widget (3D scene rendering)
-    ls3DRNN/              # Custom movement RNN (transform-matrix hidden state)
-    lsRNN/                # State-selection RNN + lsVecTokenizer helper
-Readme.md                 # User-facing docs, controls, feature list
-icon/                     # App icon
-build/                    # Out-of-source build dir (gitignored)
-```
-
-Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 agents,
-`R` spawn 100 food, `1`/`2`/`3` select small/medium/large brains for new agents,
-`Esc` quit. Tick rate ~33 ms (`TICK_RATE_MS` in `main.cpp`).
+- The default preset is Release. After moving a checkout use `cmake --fresh --preset default`, then rebuild. cppcheck is required at configuration time.
+- Verify a warning-clean build and all ten CTest suites. Compare matched headless benchmark runs for performance changes.
+- Use separate presets only when needed. AddressSanitizer (`asan`), ThreadSanitizer (`tsan`) and UndefinedBehaviorSanitizer (`ubsan`) create disposable debug builds. For example, `cmake --preset asan && cmake --build --preset asan && ctest --preset asan`. These builds are unsuitable for timing comparisons.
+- `golnn_core` contains the simulation. `golnn_bench` runs headless worlds. `golnn_motor` measures supervised navigation on unseen poses. `golnn` is the GUI. The warning interface is `golnn-warnings`.
+- The smoke target is `golnn_smoke`. The nine `golnn_test_*` targets cover the spatial grid, both RNNs, tokenizer, agents, determinism, thread pool, ecology and render snapshots. Use `test/test_framework.h` and register new suites in the root CMake file.
+- Source lists are explicit. Update `GameOfLifeNN/CMakeLists.txt` for core and GUI sources. Root-level `bench/`, `test/`, `tools/`, `experiments/` and `docs/` are siblings of `GameOfLifeNN/`.
 
 ## Code Style & Conventions
 
@@ -157,10 +65,12 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
 
 ## Conventions & Gotchas for Agents
 
-- Perception layout v5 lives in `Perception.h`: channels 0-30 are legacy-compatible,
-  27-34 hold eight states, and 35-49 add motion/goal/context/autonomy. Use named
-  indices, not new magic numbers. Vision is
-  300 degrees; scent/hearing are omnidirectional. Share spatial-grid visits for
+- Perception v6 lives in `Perception.h`. Channels 27–34 hold eight states, 35–49
+  hold motion, goals and context, 50 holds hunger, and 51–54 hold two visual and
+  two odour channels. Channels 55–60 hold meal offset, outcome and learned plant estimates. Use named indices. The 23 state inputs end in four plant
+  channels. Vision spans 300 degrees. Default opponent, food, scent and sound
+  ranges are 15, 25, 12 and 20 units. Feeder friend vision reaches 10 units.
+  Scent and hearing are omnidirectional. Share spatial-grid visits for
   related senses. `m_sound_events` holds new interaction events and
   `m_audible_sound_events` holds the previous tick for perception; do not clear the
   audible buffer before agents sense it.
@@ -174,30 +84,41 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
   reproduction. New states are REST/GRAZE/EXPLORE/INVESTIGATE. Autonomous policy states
   are softmax-sampled when energy learning is enabled. Setting
   `state_autonomy_ramp_ticks = 0` preserves teacher-only behavior for comparison.
-- Generic outcome learning: the only learning reward is the next tick's normalized energy
-  delta with a running baseline and one-step REINFORCE update. Never add food-type,
-  toxicity, friend-count, or flocking rewards. Plant profiles are distinguishable by sight, smell and taste.
-  Keep nutritional labels out of perception and teacher targets. FoodPolicy learns
-  from measured bite energy deltas, including witnessed outcomes. Red/green is renderer-only. Energy learning
-  updates autonomous state policies for all agents and continuous movement policies for
-  predators. `energy_reward_learning = false` disables both gradients and restores
-  autonomous argmax state selection; predator exploration remains enabled for matched
-  baseline/combined mechanics.
+- Advance the state RNN once per tick and train on the sampled transition.
+  Credit the last action before applying a batch. State and predator movement
+  rewards use the next normalized energy delta with a running baseline. Exclude
+  the transfer to offspring. Never add food-type, toxicity, friend-count or
+  flocking bonuses. Energy learning off disables state and motor reward gradients
+  and food updates. State choices default to argmax in this mode unless
+  `sample_frozen_policy` is enabled. Teacher training and predator exploration remain.
+- Plant profiles vary by seed. Keep nutritional labels out of sensors and
+  teacher targets. The renderer alone uses red and green for outcomes.
+  Feeders sample a bite on contact. `FoodPolicy.h` learns from actual bite energy.
+  After feeding and before predation, select up to three nearest eligible diners
+  through the feeder grid. Each observer must see the diner and plant and smell
+  the plant. Use the last bite per diner, the observer's odour and the measured
+  outcome. Apply 10% strength over 30 ticks by default. Never pay the observer
+  or copy the diner's private actions. Keep meal indices valid until observation ends.
+- Preserve the world-space perception buffer. Use `movement_input()` for scalar
+  and batched training, execution and policy replay. Body-relative targets and
+  directions, normalized distances and pose scaling must agree across paths.
+  The learned linear path starts at zero. Include it in mutation, optimizer
+  updates, gradient clearing, copying and checksums.
 - Predator learning has **no supervised pursuit/meat target and no prey-dependent HUNT
   teacher**. `prepare_brain_target()` returns zero movement targets and zero teacher-goal
   perception channels for predators before constructing any feeder target. Do not bypass
   that guard or reintroduce pursuit through another input. Prey/meat direction, distance,
   scent, and hearing are neutral real-world senses and must remain. Predator movement
   samples a seven-value Gaussian policy (translation stddev 0.1, rotation stddev 0.02)
-  and applies next-tick energy REINFORCE to the stored action/command/transform. Both
+  and adds the stored action/command/transform gradient to a decaying eligibility trace. Both autonomous policies use normalized 0.9 decay. Clear traces at birth and when learning is toggled. Both
   types anchor raw quaternions to identity (`w += 1`); feeder teacher targets store
   `desired_w - 1`, preserving their intended turn. Merely shrinking zero-centered raw
   quaternion noise does not reduce normalized rotation. Translation magnitude is the
   shared throttle: both types pay `movement_energy_cost_per_unit * accepted_distance`
   after boundary clamping (default 0.02, flat for the entire lifespan, no free-start
-  curriculum). Basal metabolism is also shared at 0.02/tick. Predation transfers 5
-  energy from prey to predator; meat and vegetation provide 50. Both types expose
-  normalized hunger in perception layout v5 (55 movement inputs, 23 state inputs).
+  curriculum). Adaptive regrowth targets one beneficial plant per feeder. Body metabolism is 0.02/tick for feeders and 0.03 for predators, plus 0.00002 per catalog hidden neuron above 108. Group savings apply only to body metabolism. Predation transfers 5
+  energy from prey to predator. Meat and beneficial plants supply 50 before reserve limits. Toxic plants cost 25. Both types expose
+  normalized hunger in perception layout v6 (61 movement inputs, 23 state inputs).
   Healthy reserve is 1.5 times reproduction energy; excess food is discarded and
   costs 25% of the excess as generic energy. Hunger never forces a movement/state
   action and there is no feeding/attack timer. The batched supervised movement
@@ -214,19 +135,20 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
   each run, resumes saved variant/seed pairs, and accepts `--variants baseline,combined`.
   Predation and meat-consumption counters are in GUI/benchmark/CSV output. Do not turn
   live measurements into causal claims or mix results across different predator mechanics.
-  The first 120-run predator-policy matrix (15k ticks, small/medium/large) ended extinct in
-  every run. Reward wiring is integration-tested, but sustained learned hunting is unproven.
-  A distinct identity-anchored rotation + flat propulsion-cost follow-up also ended extinct
-  in all 40 small-tier runs (baseline vs learning_only). Measured turn is now about 5–7
-  degrees/tick, but useful learned hunting remains unproven. The current unified
-  low-cost/shared-rotation + 20-energy-predation experiment is a new mechanics generation.
-  Do not mix CSV schemas or results across these models.
+  Prefer `sampled_control,learning_only` to match policy sampling. Use the
+  benchmark directly for `--no-observation` and `--reverse-after`. Use a new
+  output path when mechanics or settings change. The [predator archive](experiments/predator-policy/README.md)
+  preserves three earlier negative studies. Keep them separate from v5 data.
+- GUI history uses the XDG state directory under `golnn/history/`. Start before
+  launching the simulation thread and finish after joining it. Preserve the
+  initial sample, 100-tick intervals and last partial interval. A history CSV
+  cannot restore the world. Never overwrite archived experiment files.
 - The GTK experiment panel stays on the right in a fixed-width vertical scroller. Preserve
   the minimum window size and label wrapping so resizing cannot crush the 3D scene. Runtime
   setters must synchronize with simulation workers and preserve learned policies/food ages.
 - Teacher forcing and reproduction/mutation logic are the simulation's core —
   the rules (eating order, detection distances, direction-vs-position teaching,
-  population caps) are documented in the code comments and Readme.md; read them
+  population caps) are documented in the code comments and docs/model.md; read them
   before modifying that logic.
 - Guard population explosions: check `m_config.max_agents` before spawning/reproducing.
   Cleanup compacts agents in place within reserved capacity and reuses offspring
@@ -282,7 +204,7 @@ Runtime controls: `WASD` camera, `Shift` sprint, mouse-drag look, `E` spawn 20 a
   `glUseProgram`) are non-null before continuing. Don't "fix" this by
   reverting to a hard `!= GLEW_OK` abort, and don't try `GDK_BACKEND=x11` —
   the X11 backend exits silently with no window on this machine.
-- `OpenAL` is found by CMake but not linked/used — don't add audio dependencies
+- CMake probes for optional OpenAL without linking it — don't add audio dependencies
   without asking.
 - Do not commit anything from `build/`; it is gitignored.
 - Ask before adding dependencies or `FetchContent` entries; prefer the standard
