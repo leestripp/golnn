@@ -131,7 +131,7 @@ int main(int argc, char** argv)
 	SimulationConfig config;
 	config.linear_inertia = false; // Historical diagnostic uses direct displacement.
 	config.max_agents = config.max_food = config.worker_count = 1;
-	config.publish_render_snapshots = config.teachers_enabled = config.energy_reward_learning = false;
+	config.publish_render_snapshots = config.energy_reward_learning = false;
 	config.sample_frozen_policy = true;
 	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
 	config.food_spawn_amount = config.food_lifetime_ticks = 0;

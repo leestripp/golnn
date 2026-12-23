@@ -95,7 +95,6 @@ namespace
 		if(config.voxels.side)
 		{
 			config.plant_warmup_ticks = 750;
-			config.max_food = 2000;
 			config.intake_capacity = 100;
 			config.predator_movement_multiplier = 1.25f;
 			config.shared_endurance = 1;
@@ -113,7 +112,8 @@ namespace
 		if(alerts > 1 || incremental > 1) throw std::invalid_argument("Alert and credit switches require 0 or 1");
 		config.bite_alerts = alerts != 0;
 		config.incremental_opponent = incremental != 0;
-		read_setting("GOLNN_MAX_FOOD", config.max_food, std::size_t{1});
+		read_setting("GOLNN_MAX_FOOD", config.max_food);
+		read_setting("GOLNN_MAX_AGENTS", config.max_agents);
 		unsigned swim = config.voxels.side ? 1 : 0;
 		read_setting("GOLNN_SWIM_COST", swim);
 		if(swim > 1) throw std::invalid_argument("GOLNN_SWIM_COST must be 0 or 1");
@@ -133,19 +133,25 @@ namespace
 		read_setting("GOLNN_DECOMPOSITION", config.voxels.decomposition);
 		config.mixed_brains = true;
 		config.spread_initial_food = true;
-		if(const char* value = std::getenv("GOLNN_TEACHERS"))
+// 		if(const char* value = std::getenv("GOLNN_TEACHERS"))
+// 		{
+// 			const std::string_view mode(value);
+// 			if(mode == "off") config.teachers_enabled = false;
+// 			else if(mode != "on")
+// 			{
+// 				std::cerr << "GOLNN_TEACHERS must be on or off\n";
+// 				std::exit(EXIT_FAILURE);
+// 			}
+// 		}
+		// Keep old teacher-free launchers compatible, reject supervised runs.
+		if(const char* value = std::getenv("GOLNN_TEACHERS"); value && std::string_view(value) != "off")
 		{
-			const std::string_view mode(value);
-			if(mode == "off") config.teachers_enabled = false;
-			else if(mode != "on")
-			{
-				std::cerr << "GOLNN_TEACHERS must be on or off\n";
-				std::exit(EXIT_FAILURE);
-			}
+			std::cerr << "Teachers are retired. Remove GOLNN_TEACHERS or use off.\n";
+			std::exit(EXIT_FAILURE);
 		}
 		const auto motion_mode = [&](const char* key) {
 			const char* raw = std::getenv(key);
-			if(!raw) return config.teachers_enabled ? VisualMotionMode::OFF : VisualMotionMode::LEARN;
+			if(!raw) return VisualMotionMode::LEARN;
 			const std::string_view mode(raw);
 			if(mode == "off") return VisualMotionMode::OFF;
 			if(mode == "explore") return VisualMotionMode::EXPLORE;
@@ -156,8 +162,8 @@ namespace
 		config.visual_motion = motion_mode("GOLNN_VISUAL_MOTION");
 		config.opponent_motion = motion_mode("GOLNN_OPPONENT_MOTION");
 		read_setting("GOLNN_SEED", config.seed);
-		read_setting("GOLNN_TEACHER_TICKS", config.state_teacher_ticks);
-		read_setting("GOLNN_RAMP_TICKS", config.state_autonomy_ramp_ticks, std::size_t{1});
+// 		read_setting("GOLNN_TEACHER_TICKS", config.state_teacher_ticks);
+// 		read_setting("GOLNN_RAMP_TICKS", config.state_autonomy_ramp_ticks, std::size_t{1});
 		return config;
 	}
 

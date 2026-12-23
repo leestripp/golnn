@@ -37,24 +37,24 @@ TEST_CASE(serial_and_parallel_workers_replay_identically)
 	}
 }
 
-TEST_CASE(batched_and_scalar_movement_training_replay_identically)
-{
-	SimulationConfig scalar_config;
-	scalar_config.seed = 7331;
-	scalar_config.worker_count = 4;
-	scalar_config.use_batched_brains = false;
-	SimulationConfig batched_config = scalar_config;
-	batched_config.use_batched_brains = true;
-	Simulation scalar(100, 100, 100.0f, scalar_config);
-	Simulation batched(100, 100, 100.0f, batched_config);
-	CHECK(scalar.state_checksum() == batched.state_checksum());
-	for(int tick = 0; tick < 120; ++tick)
-	{
-		scalar.tick();
-		batched.tick();
-		CHECK(scalar.state_checksum() == batched.state_checksum());
-	}
-}
+// TEST_CASE(batched_and_scalar_movement_training_replay_identically)
+// {
+// 	SimulationConfig scalar_config;
+// 	scalar_config.seed = 7331;
+// 	scalar_config.worker_count = 4;
+// // 	scalar_config.use_batched_brains = false;
+// 	SimulationConfig batched_config = scalar_config;
+// // 	batched_config.use_batched_brains = true;
+// 	Simulation scalar(100, 100, 100.0f, scalar_config);
+// 	Simulation batched(100, 100, 100.0f, batched_config);
+// 	CHECK(scalar.state_checksum() == batched.state_checksum());
+// 	for(int tick = 0; tick < 120; ++tick)
+// 	{
+// 		scalar.tick();
+// 		batched.tick();
+// 		CHECK(scalar.state_checksum() == batched.state_checksum());
+// 	}
+// }
 
 TEST_CASE(different_seeds_create_different_worlds)
 {
@@ -90,16 +90,16 @@ TEST_CASE(configured_caps_and_spawn_ratio_are_respected)
 	CHECK(sim.m_food.size() <= 9);
 }
 
-TEST_CASE(mixed_founders_are_balanced_and_replay_across_worker_and_batch_modes)
+TEST_CASE(mixed_founders_are_balanced_and_replay_across_workers)
 {
 	SimulationConfig config;
 	config.seed = 42;
 	config.mixed_brains = true;
 	config.worker_count = 1;
-	config.use_batched_brains = false;
+// 	config.use_batched_brains = false;
 	Simulation serial(100, 50, 100, config);
 	config.worker_count = 4;
-	config.use_batched_brains = true;
+// 	config.use_batched_brains = true;
 	Simulation parallel(100, 50, 100, config);
 	const auto snapshot = serial.render_snapshot();
 	CHECK(snapshot->mixed_brains);
@@ -175,7 +175,7 @@ TEST_CASE(incremental_and_alert_replay_across_workers)
 	config.seed = 170;
 	config.worker_count = 1;
 	config.bite_alerts = config.incremental_opponent = true;
-	config.teachers_enabled = false;
+
 	config.opponent_motion = VisualMotionMode::LEARN;
 	config.mixed_brains = true;
 	Simulation serial(20,0,3,config);

@@ -52,7 +52,7 @@ Feeders spend 0.02000, 0.02216 or 0.02488 energy per tick for small, medium or l
 
 Predators feed on living feeders. Deaths recycle remaining minerals into local organic matter in the voxel tank. No edible carcass is created. Legacy adaptive regrowth targets two beneficial plants per feeder. In the [voxel GUI](docs/voxel-world.md), growth is independent of population. It uses 10,000 nutrient units, a 0.044 growth setting, 2,000 shared food slots and shared thrust and fatigue mechanics. Toxic plants count towards the global food cap only, never the nutrition target. Grouped feeders can save up to 15% of base metabolism. See the [diet comparison](experiments/no-cannibalism/README.md).
 
-The GUI starts with 100 agents and 300 plants in voxel mode (150 in the legacy environment) in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Voxel growth follows local nutrients, light and temperature. The legacy environment uses patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
+The GUI starts with 100 agents and 300 plants in voxel mode (150 in the legacy environment) in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Voxel plants scatter seeds nearby. Nutrient and temperature patches vary by seed under uniform tank lighting. See [plant patches](docs/voxel-world.md#plant-patches). The legacy environment uses patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
 
 The v0.10.1 stock studies above started entirely small-brained. Use `--brain-tier small --one-step-credit` in the benchmark to replay those seeds. For mixed populations, use `--brain-tier mixed`.
 
@@ -67,23 +67,23 @@ At the target 33 ms per tick, one maximum lifespan takes about 2 minutes 45 seco
 | Right panel | Pause or resume, toggle energy learning or group heat savings, adjust new plant toxicity and food lifetime |
 | Esc | Close the window and save the final history sample |
 
-For an untouched observation, leave the population, food and experiment controls unchanged. For a larger initial population use `GOLNN_INITIAL_AGENTS=1000 ./build/GameOfLifeNN/golnn`. The default population cap is 1,000.
+For an untouched observation, leave the population, food and experiment controls unchanged. For a larger initial population use `GOLNN_INITIAL_AGENTS=1000 ./build/GameOfLifeNN/golnn`. The startup memory guard sets the ceiling automatically. Use `GOLNN_MAX_AGENTS=1000` for the historical cap if memory permits. See [population safety](docs/voxel-world.md#population-safety).
 
-Set `GOLNN_TEACHERS=off` to start fully autonomous. Both species then sample movement and learn from energy outcomes. Teacher goals and supervision are disabled, and food learning and observation stay active. Each launch starts a new history with `teachers_enabled` set to 0 or 1. When off, the recorded teaching durations are ignored. Example replay:
+Both species start fully autonomous. Teacher code is preserved as comments. History records zero for teacher status and both schedule durations. Older launchers can still pass `GOLNN_TEACHERS=off`.
 
 ```sh
-GOLNN_TEACHERS=off GOLNN_SEED=4101106989 ./build/GameOfLifeNN/golnn
+GOLNN_SEED=4101106989 ./build/GameOfLifeNN/golnn
 ```
 
 Teacher-free GUI runs enable two independent responses. `GOLNN_VISUAL_MOTION` controls plant steering for feeders. `GOLNN_OPPONENT_MOTION` controls response to the nearest visible member of the other species for both populations. Each accepts `off`, `explore` (persistent perturbations only) or `learn` (update from energy changes). Set the opponent mode to `off` for the previous plant-only run. Both benchmark flags default to off. For a legacy teacher-free comparison use `./build/golnn_bench 1199 100 150 100 --seed 300 --brain-tier mixed --spread-food --no-teachers --visual-motion learn --opponent-motion learn` including one warm-up tick.
 
-The app normally picks a fresh seed. For reproducible starts set `GOLNN_SEED`, `GOLNN_TEACHER_TICKS` and `GOLNN_RAMP_TICKS` (positive ramp). The default state schedule remains 300/2000. Recent sampled state choices and predator movements now share energy credit with a decay of 0.9 per tick. See the [model](docs/model.md) for the weighting.
+The app normally picks a fresh seed. Set `GOLNN_SEED` to repeat a start. Recent state choices and movement share energy credit with a decay of 0.9 per tick.
 
 **History** is saved automatically under `$XDG_STATE_HOME/golnn/history/`, normally `~/.local/state/golnn/history/`. The timestamped CSV includes the seed, all six population counts, initial state, samples every 100 ticks and a final sample on normal close. The companion [individual history](docs/model.md#individual-histories) tracks each agent and its lineage in a separate `.agents.csv` file. It cannot restore an agent’s brain or reconstruct every intervention.
 
 ## How the agents learn
 
-- **State selection.** A recurrent network chooses among eight states. With teachers enabled, new founders start with 300 teacher ticks followed by a 2,000-tick handover. Full state autonomy still allows exploration. Feeder movement continues to receive supervision.
+- **State selection.** A recurrent network chooses among eight states from the first tick. Exploration remains active.
 - **Movement.** The motor network learns body-relative translation and rotation. Both species accelerate or brake by up to 0.05 units/tick² with 5% linear drag. They turn at up to 5° per tick with a maximum change of 0.5° per tick² and 10% angular drag each tick. A trainable direct connection complements the hidden layers. Predators receive no pursuit target. Their sampled movements learn from energy changes.
 - **Eating.** Feeders see and smell plant characteristics. Within one unit, they taste the specific plant and sample a bite decision. The seed determines which profile is beneficial. Red and green show outcomes to the human viewer.
 - **Observation.** A feeder can learn from the last bite of each of up to three nearby visible diners. Witnesses update their own food preferences without receiving the diner’s energy. Their motor network senses the nearest observed meal location and outcome for 30 ticks, plus learned estimates for plants they currently see or smell.
@@ -94,12 +94,12 @@ See the [model reference](docs/model.md) for sensor ranges, energy accounting an
 ## Run headless checks
 
 ```sh
-./build/golnn_motor
+./build/golnn_single_feeder
 ./build/golnn_bench 300 1000 500 100 --samples 3 --seed 42 --workers 12
 ./build/golnn_bench --help
 ```
 
-The motor test evaluates supervised steering. The benchmark takes measured ticks, starting agents, starting food and world width. It runs one additional warmup tick. Use the [experiment guide](experiments/README.md) for matched controls, telemetry and interpretation.
+The old supervised motor test now prints a retirement notice. The benchmark takes measured ticks, starting agents, starting food and world width. It runs one additional warmup tick. Use the [experiment guide](experiments/README.md) for matched controls, telemetry and interpretation.
 
 ## Project map
 

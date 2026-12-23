@@ -46,17 +46,17 @@ public:
  	
 	void update(const Simulation& world);
 	bool prepare_update(const Simulation& world);
-	void train_movement();
+// 	void train_movement();
 	void clear_policy_credit();
 	void finish_update(const Simulation& world, bool defer_cost = false);
 	void settle_motion(const Simulation& world);
 	bool movement_pending() const { return m_movement_pending; }
-	bool has_movement_teacher_target() const { return m_teachers_enabled && m_type == AgentType::FEEDER; }
+// 	bool has_movement_teacher_target() const { return m_teachers_enabled && m_type == AgentType::FEEDER; }
 	BrainTier brain_tier() const { return m_brain_tier; }
-	static constexpr float movement_rotation_weight() { return ROTATION_WEIGHT; }
+// 	static constexpr float movement_rotation_weight() { return ROTATION_WEIGHT; }
 	const std::vector<float>& sampled_movement() const { return m_previous_movement_action; }
 	const std::vector<float>& movement_input() const { return m_movement_input; }
-	const std::vector<float>& movement_target() const { return m_movement_target; }
+// 	const std::vector<float>& movement_target() const { return m_movement_target; }
 	
 	bool isDead() const;
 	float satiation_energy() const;
@@ -114,7 +114,7 @@ public:
 	double m_minerals = 1; // Separate from usable energy. Split at birth.
 	int m_age;
 	State m_state;	 // The current state of the agent
-	float m_autonomy = 0.0f; // 0 = teacher-selected, 1 = network-selected
+	float m_autonomy = 1.0f; // Autonomous from birth.
 	// Generic outcome telemetry for the previous policy transition. These are
 	// energy deltas only: no food-type or social-behaviour labels are involved.
 	float m_last_energy_reward = 0.0f;
@@ -138,14 +138,14 @@ public:
 	static constexpr size_t MAX_STATE_NEURONS = 32;
 	
 	std::vector<float> m_perception; // scratch, reused every tick by perceive()
-	std::vector<float> m_state_input_scratch; // scratch, reused every tick by train_state_brain()
+	std::vector<float> m_state_input_scratch; // scratch, reused for state inference and policy credit
 
 private:
-	State update_state_transitions(const Simulation& world);
+// 	State update_state_transitions(const Simulation& world);
 	void prepare_state_input(const Simulation& world);
-	State select_state(const Simulation& world, State teacher_state);
-	void prepare_brain_target(std::vector<float>& perception_vector);
-	void train_state_brain(State teacher_state);
+	State select_state(const Simulation& world);
+// 	void prepare_brain_target(std::vector<float>& perception_vector);
+// 	void train_state_brain(State teacher_state);
 	float metabolic_energy_decay(const Simulation& world);
 	void learn_from_energy_reward(const Simulation& world, float energy_delta);
 	// Fills and returns the reused m_perception scratch buffer. update() writes
@@ -167,11 +167,11 @@ private:
 	VisualMotion m_visual_motion;
 	VisualMotion m_opponent_motion;
 	bool m_opponent_visible = false;
-	bool m_teachers_enabled = true;
+// 	bool m_teachers_enabled = true;
 	bool m_movement_pending = false;
 	void prepare_movement_input(const Simulation& world);
 	std::vector<float> m_movement_input;
-	std::vector<float> m_movement_target;
+// 	std::vector<float> m_movement_target;
 	
 	glm::vec3 m_base_color;	  // Base color determined by agent type
 	std::size_t m_extra_neurons = 0;
@@ -208,7 +208,7 @@ private:
 	static constexpr float MAX_SPEED = 1.0f;
 	static constexpr float ROTATION_LERP_FACTOR = 0.25f;
 	
-	static constexpr float ROTATION_WEIGHT = 0.25f;
+// 	static constexpr float ROTATION_WEIGHT = 0.25f;
 	
 	// --- Mutation Parameters ---
 	static constexpr float MUTATION_RATE = 0.02f;   // 2% chance for a weight/bias to mutate

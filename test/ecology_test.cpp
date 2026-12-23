@@ -1,3 +1,4 @@
+#include "PopulationBudget.h"
 #include "Simulation.h"
 #include "Perception.h"
 #include "test_framework.h"
@@ -206,7 +207,7 @@ TEST_CASE(vegetation_energy_outcomes_become_generic_rewards)
 	}
 }
 
-TEST_CASE(plant_traits_differ_but_teacher_targets_match)
+TEST_CASE(plant_traits_differ_without_goal_labels)
 {
 	SimulationConfig config;
 	config.seed = 93;
@@ -231,8 +232,8 @@ TEST_CASE(plant_traits_differ_but_teacher_targets_match)
 	CHECK(a.m_perception[perception::PLANT_VISUAL] != b.m_perception[perception::PLANT_VISUAL]);
 	CHECK(a.m_perception[perception::PLANT_ODOR] != b.m_perception[perception::PLANT_ODOR]);
 	CHECK(a.m_state_input_scratch[perception::STATE_PLANT_VISUAL] != b.m_state_input_scratch[perception::STATE_PLANT_VISUAL]);
-	CHECK(a.m_state == b.m_state);
-	CHECK(safe.m_agents.front().movement_target() == toxic.m_agents.front().movement_target());
+	CHECK(a.m_perception[perception::GOAL_ALIGNMENT] == 0);
+	CHECK(b.m_perception[perception::GOAL_ALIGNMENT] == 0);
 }
 
 TEST_CASE(toxic_vegetation_can_kill_through_generic_energy_loss)
@@ -478,7 +479,7 @@ TEST_CASE(gui_history_records_start_interval_and_final_partial_interval)
 	CHECK(std::getline(input, line) && line.starts_with("0,") && line.contains(",123,1,"));
 	CHECK(std::getline(input, line) && line.starts_with("2,"));
 	CHECK(std::getline(input, line) && line.starts_with("3,") && line.contains(",123,0,"));
-	CHECK(line.contains(",15,25,12,20,300,2000,"));
+	CHECK(line.contains(",15,25,12,20,0,0,"));
 	CHECK(!std::getline(input, line));
 	std::filesystem::remove(path);
 }
@@ -640,6 +641,57 @@ TEST_CASE(mixed_telemetry_records_founders_before_reproduction)
 	std::filesystem::remove(path);
 }
 
+TEST_CASE(seed_landing_stays_local_and_consumes_one_mineral)
+{
+	VoxelSettings s;
+	s.side = 1;
+	s.nutrients = 2;
+	s.bottom = s.surface = 22;
+	s.growth = 1;
+	VoxelWorld grid(s,100,42);
+	const glm::vec3 parent(5,4,3);
+	grid.scatter_seed(parent,1);
+	grid.advance([](glm::vec3){ return false; });
+	glm::vec3 child(50);
+	grid.advance([&](glm::vec3 pos){ child = pos; return true; });
+	CHECK(glm::distance(parent,child) <= 1);
+	CHECK_NEAR(grid.cells()[0].dissolved,1,1e-12);
+	CHECK(grid.cells()[0].biomass == 0);
+}
+
+TEST_CASE(nutrient_patches_repeat_and_preserve_mass)
+{
+	VoxelSettings s;
+	s.side = 17;
+	VoxelWorld a(s,100,42), b(s,100,42), c(s,100,43);
+	double total = 0;
+	for(std::size_t i=0; i<a.cells().size(); ++i)
+	{
+		CHECK(a.cells()[i].dissolved == b.cells()[i].dissolved);
+		CHECK(a.cells()[i].light == s.light);
+		CHECK(a.cells()[i].temperature >= s.bottom && a.cells()[i].temperature <= s.surface);
+		CHECK(a.cells()[i].temperature == b.cells()[i].temperature);
+		total += a.cells()[i].dissolved;
+	}
+	CHECK_NEAR(total,s.nutrients,1e-8);
+	CHECK(a.cells()[0].temperature != c.cells()[0].temperature);
+	CHECK(a.cells()[0].temperature != a.cells()[3].temperature);
+	CHECK(a.cells()[0].dissolved != c.cells()[0].dissolved);
+	CHECK(a.cells()[0].dissolved == a.cells()[1].dissolved);
+	CHECK(a.cells()[0].dissolved != a.cells()[3].dissolved);
+}
+
+TEST_CASE(food_guard_allows_more_than_two_thousand_and_respects_lower_limit)
+{
+	CHECK(population_budget::food_ceiling(256 * population_budget::mib,std::nullopt) == 4096);
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.max_food = 2100;
+	Simulation sim(0,0,100,config);
+	sim.spawn_new_food(2200);
+	CHECK(sim.m_food.size() == std::min(std::size_t{2100},sim.get_config().max_food));
+}
+
 TEST_CASE(voxel_closed_faces_and_diffusion)
 {
 	VoxelSettings settings;
@@ -797,6 +849,29 @@ TEST_CASE(predator_hit_intake_is_independent_of_damage)
 	}
 }
 
+TEST_CASE(memory_guard_respects_each_budget)
+{
+	using namespace population_budget;
+	CHECK(ceiling(2500 * mib, std::nullopt) == 1000);
+	CHECK(ceiling(2500 * mib, mib) == 256);
+	CHECK(ceiling(std::nullopt, std::nullopt) == 1000);
+	CHECK(ceiling(0, 100 * mib) == 0);
+}
+
+TEST_CASE(automatic_population_allows_births)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 1;
+	config.max_agents = 0;
+	Simulation sim(2,0,100,config);
+	CHECK(sim.m_agents.size() == 2);
+	sim.tick();
+	sim.m_agents[0].consume_food_energy(120);
+	sim.tick();
+	CHECK(sim.m_agents.size() == 3);
+}
+
 TEST_CASE(surplus_birth_waits_for_room_and_never_spends_adult_energy)
 {
 	SimulationConfig config;
@@ -946,7 +1021,7 @@ TEST_CASE(equal_energy_changes_give_both_autonomous_motor_policies_equal_credit)
 	SimulationConfig config;
 	config.seed = 97;
 	config.worker_count = 1;
-	config.teachers_enabled = false;
+
 	config.predator_basal_cost = 0.02f;
 	config.movement_energy_cost_per_unit = 0;
 	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
@@ -973,7 +1048,7 @@ TEST_CASE(repeated_contact_still_hits_but_overload_reaches_the_motor_reward)
 	SimulationConfig config;
 	config.seed = 97;
 	config.worker_count = 1;
-	config.teachers_enabled = false;
+
 	config.intake_capacity = 5;
 	config.max_linear_acceleration = 0;
 	config.agent_radius = 0;

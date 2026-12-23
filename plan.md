@@ -2,6 +2,8 @@
 
 ## Current baseline
 
+- [x] Add uniform illumination, static thermal patches, normalized nutrient patches and local seed dispersal. Use memory guards for food and agents. See [plant patches](docs/voxel-world.md#plant-patches). Earlier recoveries used the previous environment.
+- [ ] Measure recovery again in the new environment before comparing survival across models.
 - [x] Archive [two teacher-free recoveries](experiments/recovery/README.md) under shared fatigue. Both reached 31 feeders and 609 predators at sampled lows. The surviving brain tiers differed.
 - [ ] Keep settings fixed for confirmation. Preselect unseen seeds, a common endpoint and recovery criteria. Retain extinctions. Compare equal pricing against a 25% predator premium separately from learning changes.
 

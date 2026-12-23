@@ -87,7 +87,7 @@ int main(int argc, char** argv)
 	config.linear_inertia = false; // Historical diagnostic uses direct displacement.
 	config.max_agents = config.max_food = config.worker_count = 1;
 	config.publish_render_snapshots = false;
-	config.teachers_enabled = false;
+
 	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
 	config.food_spawn_amount = config.food_lifetime_ticks = 0;
 	config.observation_strength = 0;

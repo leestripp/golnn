@@ -1,3 +1,4 @@
+#include "PopulationBudget.h"
 #include "Simulation.h"
 #include "ThreadPool.h"
 #include <glm/gtx/norm.hpp>
@@ -43,9 +44,26 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	const std::size_t workers = m_config.worker_count == 0 ? hardware_workers : m_config.worker_count;
 	m_thread_pool = std::make_unique<ThreadPool>(workers);
 	m_profiles_swapped = std::bernoulli_distribution(0.5)(m_plant_rng);
-	m_meals.reserve(m_config.max_agents);
-	m_agents.reserve(m_config.max_agents);
-	m_food.reserve(m_config.max_food);
+	// Apply the same memory guard to founders, manual additions and births.
+	// A lower experimental limit is allowed. Never preallocate the full budget.
+	const auto ram = population_budget::available_ram();
+	const auto vram = m_config.publish_render_snapshots ? population_budget::available_vram() : std::nullopt;
+	m_memory_ceiling = population_budget::ceiling(ram, vram);
+	if(!m_memory_ceiling) throw std::runtime_error("Insufficient memory for the agent population");
+	if(!m_config.max_agents || m_config.max_agents > m_memory_ceiling)
+		m_config.max_agents = m_memory_ceiling;
+	const auto food_limit = population_budget::food_ceiling(ram, vram);
+	if(!food_limit) throw std::runtime_error("Insufficient memory for food");
+	if(!m_config.max_food || m_config.max_food > food_limit) m_config.max_food = food_limit;
+	std::clog << "Food memory guard: safety ceiling=" << food_limit << " effective ceiling=" << m_config.max_food << '\n';
+	std::clog << "Population memory guard: RAM MiB="
+		<< (ram ? std::to_string(*ram / population_budget::mib) : "unknown (fallback 1000)")
+		<< " VRAM MiB=" << (vram ? std::to_string(*vram / population_budget::mib) : "unused or unknown")
+		<< " safety ceiling=" << m_memory_ceiling << " effective ceiling=" << m_config.max_agents << '\n';
+	const auto reserve = std::min(m_config.max_agents, std::size_t{1000});
+	m_meals.reserve(reserve);
+	m_agents.reserve(reserve);
+	m_food.reserve(std::min(m_config.max_food, std::size_t{2000}));
 	if(!m_config.telemetry_path.empty())
 	{
 		m_telemetry_output = std::make_unique<std::ofstream>(m_config.telemetry_path);
@@ -105,7 +123,7 @@ void Simulation::tick() {
 	m_thread_pool->parallel_for(agent_count, grain_size, [&](const std::size_t begin, const std::size_t end) {
 		for(std::size_t i = begin; i < end; ++i) m_agents[i].prepare_update(*this);
 	});
-	train_movement_brains();
+// 	train_movement_brains();
 	m_thread_pool->parallel_for(agent_count, grain_size, [&](const std::size_t begin, const std::size_t end) {
 		for(std::size_t i = begin; i < end; ++i) m_agents[i].finish_update(*this, true);
 	});
@@ -588,7 +606,10 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 			m_voxels.deposit(agent.m_transform[3], waste);
 		}
 		const auto birth = agent.m_type == Agent::AgentType::FEEDER ? m_config.feeder_birth : m_config.predator_birth;
-		if(agent.canReproduce(birth) && (m_agents.size() + m_offspring_scratch.size() < m_config.max_agents))
+		const bool eligible = agent.canReproduce(birth);
+		const bool full = m_agents.size() + m_offspring_scratch.size() >= m_config.max_agents;
+		if(eligible && full) ++m_blocked_births;
+		if(eligible && !full)
 		{
 			auto& child = m_offspring_scratch.emplace_back(agent.reproduce(m_config.response_mutation, birth));
 			if(m_voxels.active()) child.m_minerals = (agent.m_minerals *= 0.5);
@@ -734,8 +755,10 @@ void Simulation::spawn_agents_internal(size_t count)
 	std::uniform_real_distribution<float> pos_dis(0.0f, 1.0f);
 	std::uniform_real_distribution<float> chance_dis(0.0f, 1.0f);
 	const float half_world_size = m_world_size / 2.0f;
-	if(m_agents.size() >= m_config.max_agents) return;
-	count = std::min(count, m_config.max_agents - m_agents.size());
+	const auto room = m_config.max_agents - m_agents.size();
+	if(count > room) m_blocked_spawns += count - room;
+	count = std::min(count, room);
+	if(!count) return;
 
 	using Type = Agent::AgentType;
 	std::vector<std::pair<Type, BrainTier>> assignments;
@@ -778,7 +801,7 @@ void Simulation::spawn_agents_internal(size_t count)
 		m_new_bodies = true;
 		m_agents.emplace_back(std::move(brain), initial_transform, type, -1.0f, -1.0f,
 			state_hidden_dim(tier), m_rng(), tier);
-		if(!m_config.teachers_enabled) m_agents.back().m_autonomy = 1.0f;
+// 		if(!m_config.teachers_enabled) m_agents.back().m_autonomy = 1.0f;
 		if(m_agent_log)
 		{
 			auto& a = m_agents.back();
@@ -789,55 +812,55 @@ void Simulation::spawn_agents_internal(size_t count)
 	}
 }
 
-void Simulation::train_movement_brains()
-{
-	const std::size_t agent_count = m_agents.size();
-	const std::size_t grain_size = std::max<std::size_t>(1, agent_count / (worker_count() * 4));
-	if(!m_config.use_batched_brains)
-	{
-		m_thread_pool->parallel_for(agent_count, grain_size, [&](const std::size_t begin, const std::size_t end) {
-			for(std::size_t i = begin; i < end; ++i) m_agents[i].train_movement();
-		});
-		return;
-	}
+// void Simulation::train_movement_brains()
+// {
+// 	const std::size_t agent_count = m_agents.size();
+// 	const std::size_t grain_size = std::max<std::size_t>(1, agent_count / (worker_count() * 4));
+// 	if(!m_config.use_batched_brains)
+// 	{
+// 		m_thread_pool->parallel_for(agent_count, grain_size, [&](const std::size_t begin, const std::size_t end) {
+// 			for(std::size_t i = begin; i < end; ++i) m_agents[i].train_movement();
+// 		});
+// 		return;
+// 	}
 
-	for(MovementBatch& batch : m_movement_batches)
-	{
-		batch.agents.clear();
-		batch.brains.clear();
-		batch.commands.clear();
-		batch.targets.clear();
-	}
-	for(Agent& agent : m_agents)
-	{
-		if(!agent.movement_pending() || !agent.has_movement_teacher_target()) continue;
-		const std::size_t tier = static_cast<std::size_t>(agent.brain_tier());
-		MovementBatch& batch = m_movement_batches[tier];
-		batch.agents.push_back(&agent);
-		batch.brains.push_back(&agent.m_brain);
-		batch.commands.push_back(&agent.movement_input());
-		batch.targets.push_back(&agent.movement_target());
-	}
+// 	for(MovementBatch& batch : m_movement_batches)
+// 	{
+// 		batch.agents.clear();
+// 		batch.brains.clear();
+// 		batch.commands.clear();
+// 		batch.targets.clear();
+// 	}
+// 	for(Agent& agent : m_agents)
+// 	{
+// 		if(!agent.movement_pending() || !agent.has_movement_teacher_target()) continue;
+// 		const std::size_t tier = static_cast<std::size_t>(agent.brain_tier());
+// 		MovementBatch& batch = m_movement_batches[tier];
+// 		batch.agents.push_back(&agent);
+// 		batch.brains.push_back(&agent.m_brain);
+// 		batch.commands.push_back(&agent.movement_input());
+// 		batch.targets.push_back(&agent.movement_target());
+// 	}
 
-	for(Agent* agent : m_movement_batches[static_cast<std::size_t>(BrainTier::CUSTOM)].agents)
-		agent->train_movement();
+// 	for(Agent* agent : m_movement_batches[static_cast<std::size_t>(BrainTier::CUSTOM)].agents)
+// 		agent->train_movement();
 
-	for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
-	{
-		MovementBatch& batch = m_movement_batches[tier];
-		const std::size_t count = batch.brains.size();
-		if(count == 0) continue;
-		const std::size_t batch_grain = std::max<std::size_t>(1, count / (worker_count() * 4));
-		m_thread_pool->parallel_for(count, batch_grain, [&](const std::size_t begin, const std::size_t end) {
-			const std::size_t length = end - begin;
-			ls3DRNN::train_batch(
-				std::span<ls3DRNN* const>(batch.brains).subspan(begin, length),
-				std::span<const std::vector<float>* const>(batch.commands).subspan(begin, length),
-				std::span<const std::vector<float>* const>(batch.targets).subspan(begin, length),
-				Agent::movement_rotation_weight());
-		});
-	}
-}
+// 	for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
+// 	{
+// 		MovementBatch& batch = m_movement_batches[tier];
+// 		const std::size_t count = batch.brains.size();
+// 		if(count == 0) continue;
+// 		const std::size_t batch_grain = std::max<std::size_t>(1, count / (worker_count() * 4));
+// 		m_thread_pool->parallel_for(count, batch_grain, [&](const std::size_t begin, const std::size_t end) {
+// 			const std::size_t length = end - begin;
+// 			ls3DRNN::train_batch(
+// 				std::span<ls3DRNN* const>(batch.brains).subspan(begin, length),
+// 				std::span<const std::vector<float>* const>(batch.commands).subspan(begin, length),
+// 				std::span<const std::vector<float>* const>(batch.targets).subspan(begin, length),
+// 				Agent::movement_rotation_weight());
+// 		});
+// 	}
+// }
 
 void Simulation::update_food_decay()
 {
@@ -868,6 +891,12 @@ void Simulation::update_food_regrowth()
 	{
 		if(m_food_spawn_timer < m_config.voxels.interval) return;
 		m_food_spawn_timer = 0;
+		// One serial pass on the environmental clock, including plant warmup.
+		// Seed the destination cell before emitting so newborns wait until next step.
+		std::bernoulli_distribution spread(m_config.vegetation_cluster_probability);
+		for(const auto& food : m_food)
+			if(food.m_food_type != FoodType::MEAT && spread(m_plant_rng))
+				m_voxels.scatter_seed(food.position, m_config.vegetation_cluster_radius);
 		m_voxels.advance([&](glm::vec3 pos) {
 			if(m_food.size() >= m_config.max_food) return false;
 			const bool toxic = std::bernoulli_distribution(m_config.toxic_vegetation_probability)(m_plant_rng);
@@ -1075,7 +1104,7 @@ void Simulation::write_header()
 		<< ",predator_sightings,predator_projected_distance,predator_opponent_weight"
 		<< ",linear_inertia,max_linear_acceleration,linear_drag,visual_motion,mean_visual_weight_x,mean_visual_weight_y,declined,toxic_declined,witnessed,profiles_swapped,observation_strength,reverse_profiles_after"
 		<< ",movement_energy_cost_per_unit,predator_movement_multiplier,agent_radius,contact_corrections,feeder_birth,predator_birth,predator_hit_gain,feeder_window,predator_window,incremental_opponent,bite_alerts,intake_capacity,hit_intake,meat_intake,offspring_reserve,response_mutation,voxel_side,voxel_interval,plant_warmup_ticks,initial_nutrients,initial_plants,bottom_temp,surface_temp,surface_light,diffusion,decomposition,growth,dissolved,organic,immature,food_minerals,agent_minerals,grown"
-		<< ",max_food,swim_cost,thrust_cost,target_beneficial_plants_per_feeder,predator_basal_cost,predator_endurance,shared_endurance"
+		<< ",memory_ceiling,blocked_birth_attempts,blocked_spawns,max_agents,max_food,swim_cost,thrust_cost,target_beneficial_plants_per_feeder,predator_basal_cost,predator_endurance,shared_endurance"
 		<< ",feeder_small,feeder_medium,feeder_large,predator_small,predator_medium,predator_large,energy_per_extra_neuron,energy_trace_decay\n";
 }
 
@@ -1179,14 +1208,14 @@ void Simulation::write_telemetry(const bool force)
 			<< ',' << m_config.food_lifetime_ticks
 			<< ',' << m_config.opponent_vision_radius << ',' << m_config.food_vision_radius
 			<< ',' << m_config.scent_radius << ',' << m_config.hearing_radius
-			<< ',' << m_config.state_teacher_ticks << ',' << m_config.state_autonomy_ramp_ticks << ',' << m_config.teachers_enabled << ',' << m_config.spread_initial_food << ',' << perception::VERSION
+			<< ',' << "0,0,0" << ',' << m_config.spread_initial_food << ',' << perception::VERSION
 			<< ',' << m_config.max_angular_speed_deg << ',' << m_config.max_angular_acceleration_deg << ',' << m_config.angular_drag;
-	*m_telemetry_output << ',' << visual_motion_name(m_config.teachers_enabled ? VisualMotionMode::OFF : m_config.opponent_motion)
+	*m_telemetry_output << ',' << visual_motion_name(m_config.opponent_motion)
 		<< ',' << stats.feeder_attacks << ',' << stats.total_predation_events - stats.feeder_attacks;
 	for(const auto* motion : {&stats.feeder_motion, &stats.predator_motion})
 		*m_telemetry_output << ',' << motion->sightings << ',' << motion->projected_distance << ',' << motion->mean_weight;
 	*m_telemetry_output << ',' << m_config.linear_inertia << ',' << m_config.max_linear_acceleration
-		<< ',' << m_config.linear_drag << ',' << visual_motion_name(m_config.teachers_enabled ? VisualMotionMode::OFF : m_config.visual_motion)
+		<< ',' << m_config.linear_drag << ',' << visual_motion_name(m_config.visual_motion)
 		<< ',' << stats.mean_visual_weights.x << ',' << stats.mean_visual_weights.y
 		<< ',' << m_declined << ',' << m_toxic_declined << ',' << m_witnessed
 		<< ',' << m_profiles_swapped << ',' << m_config.observation_strength
@@ -1218,7 +1247,8 @@ void Simulation::write_telemetry(const bool force)
 		<< ',' << v.bottom << ',' << v.surface << ',' << v.light << ',' << v.diffusion
 		<< ',' << v.decomposition << ',' << v.growth << ',' << dissolved << ',' << organic
 		<< ',' << immature << ',' << food_mass << ',' << agent_mass << ',' << m_grown
-		<< ',' << m_config.max_food << ',' << m_config.swim_cost << ',' << m_config.thrust_cost
+		<< ',' << m_memory_ceiling << ',' << m_blocked_births << ',' << m_blocked_spawns
+		<< ',' << m_config.max_agents << ',' << m_config.max_food << ',' << m_config.swim_cost << ',' << m_config.thrust_cost
 		<< ',' << m_config.target_beneficial_plants_per_feeder << ',' << m_config.predator_basal_cost << ',' << m_config.predator_endurance << ',' << m_config.shared_endurance;
 	for(const auto* counts : {&stats.feeder_tiers, &stats.predator_tiers})
 		for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)

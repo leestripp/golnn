@@ -50,7 +50,7 @@ Agent::Agent(ls3DRNN brain, const glm::mat4& initial_transform, AgentType type, 
 	// m_state_brain in the header, so member-init order would warn.
 	m_perception.assign(PERCEPTION_VECTOR_SIZE, 0.0f);
 	m_movement_input.resize(PERCEPTION_VECTOR_SIZE);
-	m_movement_target.assign(7, 0.0f);
+	// m_movement_target.assign(7, 0.0f);
 	// Assign learning rate: random if not provided, otherwise use the given value.
 	if(learning_rate < 0.0f)
 	{
@@ -105,7 +105,7 @@ Agent::Agent(ls3DRNN brain, const glm::mat4& initial_transform, AgentType type, 
 void Agent::update(const Simulation& world)
 {
 	if(!prepare_update(world)) return;
-	train_movement();
+	// train_movement();  // Retired supervised movement pass.
 	finish_update(world);
 }
 
@@ -133,45 +133,54 @@ bool Agent::prepare_update(const Simulation& world)
 	if(isDead()) return false;
 
 	m_prev_transform = m_transform;
-	m_teachers_enabled = world.get_config().teachers_enabled;
-	if(!m_teachers_enabled) m_autonomy = 1.0f;
-	else if(m_age > static_cast<int>(world.get_config().state_teacher_ticks)
-		&& world.get_config().state_autonomy_ramp_ticks > 0)
-	{
-		m_autonomy = std::min(1.0f, m_autonomy
-			+ 1.0f / static_cast<float>(world.get_config().state_autonomy_ramp_ticks));
-	}
-	std::vector<float>& perception_vector = perceive(world);
-	perception_vector[perception::AUTONOMY] = m_autonomy;
-	const State teacher_state = m_teachers_enabled ? update_state_transitions(world) : m_state;
-	m_state = teacher_state;
-	std::fill(perception_vector.begin() + perception::STATE_ONE_HOT,
-		perception_vector.begin() + perception::STATE_ONE_HOT + NUM_STATES, 0.0f);
-	perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
-	prepare_brain_target(perception_vector);
+// 	m_teachers_enabled = world.get_config().teachers_enabled;
+// 	if(!m_teachers_enabled) m_autonomy = 1.0f;
+// 	else if(m_age > static_cast<int>(world.get_config().state_teacher_ticks)
+// 		&& world.get_config().state_autonomy_ramp_ticks > 0)
+// 	{
+// 		m_autonomy = std::min(1.0f, m_autonomy
+// 			+ 1.0f / static_cast<float>(world.get_config().state_autonomy_ramp_ticks));
+// 	}
+// 	std::vector<float>& perception_vector = perceive(world);
+// 	perception_vector[perception::AUTONOMY] = m_autonomy;
+// 	const State teacher_state = m_teachers_enabled ? update_state_transitions(world) : m_state;
+// 	m_state = teacher_state;
+// 	std::fill(perception_vector.begin() + perception::STATE_ONE_HOT,
+// 		perception_vector.begin() + perception::STATE_ONE_HOT + NUM_STATES, 0.0f);
+// 	perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
+// 	prepare_brain_target(perception_vector);
+// 	prepare_state_input(world);
+// 	const State selected_state = select_state(world, teacher_state);
+// 	if(selected_state != teacher_state)
+// 	{
+// 		m_state = selected_state;
+// 		std::fill(perception_vector.begin() + perception::STATE_ONE_HOT,
+// 			perception_vector.begin() + perception::STATE_ONE_HOT + NUM_STATES, 0.0f);
+// 		perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
+// 		prepare_brain_target(perception_vector);
+// 	}
+// 	if(m_teachers_enabled) train_state_brain(teacher_state);
+
+	// Supervised teachers retired. Both species now use self-supervised sensory
+	// feedback and energy-based reinforcement. The old goal
+	// slots stay zero because perceive() clears the entire sensor buffer.
+	m_autonomy = 1.0f;
+	auto& perception_vector = perceive(world);
 	prepare_state_input(world);
-	const State selected_state = select_state(world, teacher_state);
-	if(selected_state != teacher_state)
-	{
-		m_state = selected_state;
-		std::fill(perception_vector.begin() + perception::STATE_ONE_HOT,
-			perception_vector.begin() + perception::STATE_ONE_HOT + NUM_STATES, 0.0f);
-		perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
-		prepare_brain_target(perception_vector);
-	}
-	if(m_teachers_enabled) train_state_brain(teacher_state);
+	m_state = select_state(world);
+	perception_vector[perception::STATE_ONE_HOT + static_cast<std::size_t>(m_state)] = 1.0f;
 	prepare_movement_input(world);
 	m_movement_pending = true;
 	return true;
 }
 
-void Agent::train_movement()
-{
-	// Predators have no supervised movement target. Their previous stochastic
-	// action is credited on the next tick from the generic energy outcome.
-	if(m_movement_pending && has_movement_teacher_target())
-		m_brain.train_step(m_movement_input, m_movement_target, ROTATION_WEIGHT);
-}
+// void Agent::train_movement()
+// {
+// 	// Predators have no supervised movement target. Their previous stochastic
+// 	// action is credited on the next tick from the generic energy outcome.
+// 	if(m_movement_pending && has_movement_teacher_target())
+// 		m_brain.train_step(m_movement_input, m_movement_target, ROTATION_WEIGHT);
+// }
 
 float Agent::satiation_energy() const
 {
@@ -297,7 +306,7 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 		m_state_brain.credit_policy_trace(m_previous_policy_input, m_previous_policy_action,
 			m_policy_action_pending, m_last_energy_advantage * config.energy_reward_learning_rate, decay);
 	}
-	if(config.energy_reward_learning && m_movement_action_pending && !has_movement_teacher_target())
+	if(config.energy_reward_learning && m_movement_action_pending)
 	{
 		// Measure only credit actually sent to the autonomous motor policy.
 		++m_life.motor_credits;
@@ -323,7 +332,7 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 void Agent::finish_update(const Simulation& world, bool defer_cost)
 {
 	if(!m_movement_pending) return;
-	if(!has_movement_teacher_target())
+	// if(!has_movement_teacher_target())
 	{
 		m_previous_movement_input = m_movement_input;
 		m_previous_movement_state = m_transform;
@@ -338,7 +347,7 @@ void Agent::finish_update(const Simulation& world, bool defer_cost)
 			bias = gain * glm::vec3(m_movement_input[j], m_movement_input[j+1], m_movement_input[j+2]);
 		}
 		const auto opponent = world.get_config().opponent_motion;
-		if(!m_teachers_enabled && opponent != VisualMotionMode::OFF)
+		if(opponent != VisualMotionMode::OFF)
 		{
 			const auto j = perception::THREAT_DIRECTION;
 			const float gain = m_opponent_motion.begin_opponent_step(m_opponent_visible,
@@ -350,7 +359,7 @@ void Agent::finish_update(const Simulation& world, bool defer_cost)
 			world.get_config().movement_policy_rotation_stddev, m_rng, m_previous_movement_action, bias);
 		m_movement_action_pending = world.get_config().energy_reward_learning;
 	}
-	else m_transform = m_brain.process_step(m_movement_input, MAX_SPEED);
+	// else m_transform = m_brain.process_step(m_movement_input, MAX_SPEED);
 
 	angular_motion::advance(m_prev_transform, m_transform, m_angular_velocity, world.get_config());
 	m_gradient_accumulation_step++;
@@ -727,191 +736,192 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 	return values;
 }
 
+// Historical supervised code, retained for reference only.
 // Rule-based teacher for the high-level state. The state brain learns from
-// these transitions; richer continuous inputs are appended in train_state_brain().
-Agent::State Agent::update_state_transitions(const Simulation& /* world */)
-{
-	State next_state;
-	if(m_type == AgentType::FEEDER)
-	{
-		if(m_found_threat) next_state = State::FLEE;
-		else if(m_energy < FEEDER_ENERGY_TO_REPRODUCE * 0.9f && m_found_food)
-			next_state = State::HUNT;
-		else next_state = State::ROAM;
-	}
-	else
-	{
-		// No prey/meat-dependent state or pursuit lesson for predators. ROAM is a
-		// neutral initial label; energy outcomes must teach any later HUNT policy.
-		next_state = State::ROAM;
-	}
-	return next_state;
-}
+// // these transitions; richer continuous inputs are appended in train_state_brain().
+// Agent::State Agent::update_state_transitions(const Simulation& /* world */)
+// {
+// 	State next_state;
+// 	if(m_type == AgentType::FEEDER)
+// 	{
+// 		if(m_found_threat) next_state = State::FLEE;
+// 		else if(m_energy < FEEDER_ENERGY_TO_REPRODUCE * 0.9f && m_found_food)
+// 			next_state = State::HUNT;
+// 		else next_state = State::ROAM;
+// 	}
+// 	else
+// 	{
+// 		// No prey/meat-dependent state or pursuit lesson for predators. ROAM is a
+// 		// neutral initial label; energy outcomes must teach any later HUNT policy.
+// 		next_state = State::ROAM;
+// 	}
+// 	return next_state;
+// }
 
-// Teacher-forcing for feeder movement. Predators return before this function
-// constructs any target and use continuous energy-policy learning instead.
-void Agent::prepare_brain_target(std::vector<float>& perception_vector)
-{
-	if(!has_movement_teacher_target())
-	{
-		// Do not leak a supervised pursuit/meat goal through teacher-goal input
-		// channels either. Prey and meat remain available as neutral senses.
-		std::fill(m_movement_target.begin(), m_movement_target.end(), 0.0f);
-		for(std::size_t i = 0; i < 3; ++i) perception_vector[perception::GOAL_DIRECTION + i] = 0.0f;
-		perception_vector[perception::GOAL_ALIGNMENT] = 0.0f;
-		return;
-	}
+// // Teacher-forcing for feeder movement. Predators return before this function
+// // constructs any target and use continuous energy-policy learning instead.
+// void Agent::prepare_brain_target(std::vector<float>& perception_vector)
+// {
+// 	// if(!has_movement_teacher_target())
+// 	{
+// 		// Do not leak a supervised pursuit/meat goal through teacher-goal input
+// 		// channels either. Prey and meat remain available as neutral senses.
+// 		std::fill(m_movement_target.begin(), m_movement_target.end(), 0.0f);
+// 		for(std::size_t i = 0; i < 3; ++i) perception_vector[perception::GOAL_DIRECTION + i] = 0.0f;
+// 		perception_vector[perception::GOAL_ALIGNMENT] = 0.0f;
+// 		return;
+// 	}
 
-	glm::vec3 primary_direction(0.0f);
-	bool has_target = false;
+// 	glm::vec3 primary_direction(0.0f);
+// 	bool has_target = false;
 
-	glm::vec3 agent_pos = m_transform[3];
-	glm::vec3 agent_fwd = glm::normalize(glm::vec3(m_transform[2]));
-	float desired_speed = MAX_SPEED * 0.2f;
+// 	glm::vec3 agent_pos = m_transform[3];
+// 	glm::vec3 agent_fwd = glm::normalize(glm::vec3(m_transform[2]));
+// 	float desired_speed = MAX_SPEED * 0.2f;
 
-	// Step 1: Determine the ideal PRIMARY direction based on state (the main goal).
-	switch (m_state) {
-		case State::HUNT:
-			desired_speed = MAX_SPEED;
-			if(m_found_food)
-			{
-				const glm::vec3 direction = m_food_pos - agent_pos;
-				if(glm::length2(direction) > 1e-6f) primary_direction = glm::normalize(direction);
-			}
-			has_target = (primary_direction != glm::vec3(0.0f));
-			break;
+// 	// Step 1: Determine the ideal PRIMARY direction based on state (the main goal).
+// 	switch (m_state) {
+// 		case State::HUNT:
+// 			desired_speed = MAX_SPEED;
+// 			if(m_found_food)
+// 			{
+// 				const glm::vec3 direction = m_food_pos - agent_pos;
+// 				if(glm::length2(direction) > 1e-6f) primary_direction = glm::normalize(direction);
+// 			}
+// 			has_target = (primary_direction != glm::vec3(0.0f));
+// 			break;
 
-		case State::FLEE:
-			desired_speed = MAX_SPEED;
-			if (m_found_threat) {
-				// Flee directly away from the threat.
-				glm::vec3 dir_from_threat = agent_pos - m_threat_pos;
-				if (glm::length2(dir_from_threat) > 1e-6f) {
-					primary_direction = glm::normalize(dir_from_threat);
-				}
-			}
-			has_target = (primary_direction != glm::vec3(0.0f));
-			break;
+// 		case State::FLEE:
+// 			desired_speed = MAX_SPEED;
+// 			if (m_found_threat) {
+// 				// Flee directly away from the threat.
+// 				glm::vec3 dir_from_threat = agent_pos - m_threat_pos;
+// 				if (glm::length2(dir_from_threat) > 1e-6f) {
+// 					primary_direction = glm::normalize(dir_from_threat);
+// 				}
+// 			}
+// 			has_target = (primary_direction != glm::vec3(0.0f));
+// 			break;
 
-		case State::ROAM:
-			// Neutral wandering only. Nearby feeders remain visible through the
-			// friend-direction sensors, but no teacher target steers toward them.
-			// Grouping can therefore be learned from energy outcomes, not scripted.
-			desired_speed = MAX_SPEED * 0.4f;
-			break;
+// 		case State::ROAM:
+// 			// Neutral wandering only. Nearby feeders remain visible through the
+// 			// friend-direction sensors, but no teacher target steers toward them.
+// 			// Grouping can therefore be learned from energy outcomes, not scripted.
+// 			desired_speed = MAX_SPEED * 0.4f;
+// 			break;
 
-		case State::GRAZE:
-			if(m_found_food)
-			{
-				const glm::vec3 direction = m_food_pos - agent_pos;
-				if(glm::length2(direction) > 1e-6f)
-				{
-					primary_direction = glm::normalize(direction);
-					has_target = true;
-				}
-			}
-			desired_speed = MAX_SPEED * 0.25f;
-			break;
+// 		case State::GRAZE:
+// 			if(m_found_food)
+// 			{
+// 				const glm::vec3 direction = m_food_pos - agent_pos;
+// 				if(glm::length2(direction) > 1e-6f)
+// 				{
+// 					primary_direction = glm::normalize(direction);
+// 					has_target = true;
+// 				}
+// 			}
+// 			desired_speed = MAX_SPEED * 0.25f;
+// 			break;
 
-		case State::EXPLORE:
-			primary_direction = agent_fwd;
-			has_target = true;
-			desired_speed = MAX_SPEED * 0.45f;
-			break;
+// 		case State::EXPLORE:
+// 			primary_direction = agent_fwd;
+// 			has_target = true;
+// 			desired_speed = MAX_SPEED * 0.45f;
+// 			break;
 
-		case State::INVESTIGATE:
-			primary_direction = glm::vec3(
-				perception_vector[perception::SCENT_DIRECTION],
-				perception_vector[perception::SCENT_DIRECTION + 1],
-				perception_vector[perception::SCENT_DIRECTION + 2]);
-			has_target = glm::length2(primary_direction) > 1e-6f;
-			if(has_target) primary_direction = glm::normalize(primary_direction);
-			desired_speed = MAX_SPEED * 0.55f;
-			break;
+// 		case State::INVESTIGATE:
+// 			primary_direction = glm::vec3(
+// 				perception_vector[perception::SCENT_DIRECTION],
+// 				perception_vector[perception::SCENT_DIRECTION + 1],
+// 				perception_vector[perception::SCENT_DIRECTION + 2]);
+// 			has_target = glm::length2(primary_direction) > 1e-6f;
+// 			if(has_target) primary_direction = glm::normalize(primary_direction);
+// 			desired_speed = MAX_SPEED * 0.55f;
+// 			break;
 
-		case State::REST:
-			desired_speed = 0.0f;
-			break;
+// 		case State::REST:
+// 			desired_speed = 0.0f;
+// 			break;
 
-		case State::IDLE:
-		default:
-			// No primary direction.
-			break;
-	}
+// 		case State::IDLE:
+// 		default:
+// 			// No primary direction.
+// 			break;
+// 	}
 
-	// Step 2: Get the boundary avoidance vector from sensors.
-	glm::vec3 boundary_avoidance_vec(
-		perception_vector[perception::BOUNDARY_DIRECTION],
-		perception_vector[perception::BOUNDARY_DIRECTION + 1],
-		perception_vector[perception::BOUNDARY_DIRECTION + 2]);
-	glm::vec3 desired_direction = primary_direction;
+// 	// Step 2: Get the boundary avoidance vector from sensors.
+// 	glm::vec3 boundary_avoidance_vec(
+// 		perception_vector[perception::BOUNDARY_DIRECTION],
+// 		perception_vector[perception::BOUNDARY_DIRECTION + 1],
+// 		perception_vector[perception::BOUNDARY_DIRECTION + 2]);
+// 	glm::vec3 desired_direction = primary_direction;
 
-	// Step 3: Combine the primary goal with boundary avoidance.
-	// This ensures the agent learns to curve away from walls instead of running into them.
-	if (glm::length2(boundary_avoidance_vec) > 1e-6f) {
-		// The weight makes avoidance a stronger influence than the primary goal when near a wall.
-		desired_direction += boundary_avoidance_vec * 1.5f;
-	}
+// 	// Step 3: Combine the primary goal with boundary avoidance.
+// 	// This ensures the agent learns to curve away from walls instead of running into them.
+// 	if (glm::length2(boundary_avoidance_vec) > 1e-6f) {
+// 		// The weight makes avoidance a stronger influence than the primary goal when near a wall.
+// 		desired_direction += boundary_avoidance_vec * 1.5f;
+// 	}
 
-	// For ROAM, the main goal is to wander away from walls.
-	if (m_state == State::ROAM && !has_target) {
-		desired_direction = boundary_avoidance_vec;
-	}
+// 	// For ROAM, the main goal is to wander away from walls.
+// 	if (m_state == State::ROAM && !has_target) {
+// 		desired_direction = boundary_avoidance_vec;
+// 	}
 
-	// Step 4: Normalize the final direction vector.
-	if (glm::length2(desired_direction) > 1e-6f) {
-		desired_direction = glm::normalize(desired_direction);
-		has_target = true; // We now have a valid direction.
-	} else if (has_target) {
-		// Fallback in case the vectors perfectly cancel out; just use the primary goal.
-		desired_direction = primary_direction;
-		has_target = (glm::length2(desired_direction) > 1e-6f);
-	}
+// 	// Step 4: Normalize the final direction vector.
+// 	if (glm::length2(desired_direction) > 1e-6f) {
+// 		desired_direction = glm::normalize(desired_direction);
+// 		has_target = true; // We now have a valid direction.
+// 	} else if (has_target) {
+// 		// Fallback in case the vectors perfectly cancel out; just use the primary goal.
+// 		desired_direction = primary_direction;
+// 		has_target = (glm::length2(desired_direction) > 1e-6f);
+// 	}
 
 
 
-	// --- Calculate Ideal Delta Transform based on the desired direction ---
-	glm::vec3 desired_translation(0.0f);
-	glm::quat desired_rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // Identity
+// 	// --- Calculate Ideal Delta Transform based on the desired direction ---
+// 	glm::vec3 desired_translation(0.0f);
+// 	glm::quat desired_rotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f); // Identity
 
-	if (has_target) {
-		// The ideal translation is to move at max speed in the desired direction.
-		desired_translation = desired_direction * desired_speed;
-		
-		// The ideal rotation is to smoothly turn to face the desired direction.
-		glm::quat target_rot = glm::rotation(agent_fwd, desired_direction);
-		desired_rotation = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), target_rot, ROTATION_LERP_FACTOR);
-	} else {
-		// For IDLE or ROAM without a target, just move forward slowly.
-		desired_translation = agent_fwd * desired_speed;
-	}
+// 	if (has_target) {
+// 		// The ideal translation is to move at max speed in the desired direction.
+// 		desired_translation = desired_direction * desired_speed;
 
-	// The goal channels describe the exact teacher goal, including boundary
-	// avoidance, rather than a potentially conflicting independent target.
-	const glm::vec3 goal_direction = glm::length2(desired_direction) > 1e-6f
-		? glm::normalize(desired_direction) : agent_fwd;
-	perception_vector[perception::GOAL_DIRECTION] = goal_direction.x;
-	perception_vector[perception::GOAL_DIRECTION + 1] = goal_direction.y;
-	perception_vector[perception::GOAL_DIRECTION + 2] = goal_direction.z;
-	perception_vector[perception::GOAL_ALIGNMENT] = std::clamp(
-		glm::dot(agent_fwd, goal_direction), -1.0f, 1.0f);
+// 		// The ideal rotation is to smoothly turn to face the desired direction.
+// 		glm::quat target_rot = glm::rotation(agent_fwd, desired_direction);
+// 		desired_rotation = glm::slerp(glm::quat(1.0f, 0.0f, 0.0f, 0.0f), target_rot, ROTATION_LERP_FACTOR);
+// 	} else {
+// 		// For IDLE or ROAM without a target, just move forward slowly.
+// 		desired_translation = agent_fwd * desired_speed;
+// 	}
 
-	// --- Create Target Parameter Vector for the RNN ---
-	// process_step post-multiplies the pose, so both deltas are body-local.
-	const glm::quat orientation = glm::normalize(glm::quat_cast(glm::mat3(m_transform)));
-	const glm::quat inverse = glm::conjugate(orientation);
-	const glm::vec3 local_translation = inverse * desired_translation;
-	const glm::quat local_rotation = inverse * desired_rotation * orientation;
-	m_movement_target[0] = local_translation.x;
-	m_movement_target[1] = local_translation.y;
-	m_movement_target[2] = local_translation.z;
-	m_movement_target[3] = local_rotation.x;
-	m_movement_target[4] = local_rotation.y;
-	m_movement_target[5] = local_rotation.z;
-	m_movement_target[6] = local_rotation.w - 1.0f;
-}
+// 	// The goal channels describe the exact teacher goal, including boundary
+// 	// avoidance, rather than a potentially conflicting independent target.
+// 	const glm::vec3 goal_direction = glm::length2(desired_direction) > 1e-6f
+// 		? glm::normalize(desired_direction) : agent_fwd;
+// 	perception_vector[perception::GOAL_DIRECTION] = goal_direction.x;
+// 	perception_vector[perception::GOAL_DIRECTION + 1] = goal_direction.y;
+// 	perception_vector[perception::GOAL_DIRECTION + 2] = goal_direction.z;
+// 	perception_vector[perception::GOAL_ALIGNMENT] = std::clamp(
+// 		glm::dot(agent_fwd, goal_direction), -1.0f, 1.0f);
 
-// New function to train the state-selection RNN
+// 	// --- Create Target Parameter Vector for the RNN ---
+// 	// process_step post-multiplies the pose, so both deltas are body-local.
+// 	const glm::quat orientation = glm::normalize(glm::quat_cast(glm::mat3(m_transform)));
+// 	const glm::quat inverse = glm::conjugate(orientation);
+// 	const glm::vec3 local_translation = inverse * desired_translation;
+// 	const glm::quat local_rotation = inverse * desired_rotation * orientation;
+// 	m_movement_target[0] = local_translation.x;
+// 	m_movement_target[1] = local_translation.y;
+// 	m_movement_target[2] = local_translation.z;
+// 	m_movement_target[3] = local_rotation.x;
+// 	m_movement_target[4] = local_rotation.y;
+// 	m_movement_target[5] = local_rotation.z;
+// 	m_movement_target[6] = local_rotation.w - 1.0f;
+// }
+
+// // New function to train the state-selection RNN
 void Agent::prepare_state_input(const Simulation& world)
 {
 	// 1. Create the input vector for the state brain directly in the reused
@@ -964,12 +974,14 @@ void Agent::prepare_state_input(const Simulation& world)
 	}
 }
 
-Agent::State Agent::select_state(const Simulation& world, const State teacher_state)
+Agent::State Agent::select_state(const Simulation& world)
 {
 	const auto& probabilities = m_state_brain.advance_state(m_state_input_scratch);
-	if(m_autonomy <= 0.0f) return teacher_state;
+	// if(m_autonomy <= 0.0f) return teacher_state;
 	std::uniform_real_distribution<float> choice(0.0f, 1.0f);
-	if(choice(m_rng) >= m_autonomy) return teacher_state;
+	// if(choice(m_rng) >= m_autonomy) return teacher_state;
+	// Preserve the autonomous replay stream from before teacher retirement.
+	(void)choice(m_rng);
 	if(choice(m_rng) < world.get_config().state_exploration_rate)
 	{
 		std::uniform_int_distribution<std::size_t> explore(0, NUM_STATES - 1);
@@ -990,11 +1002,11 @@ Agent::State Agent::select_state(const Simulation& world, const State teacher_st
 		std::max_element(probabilities.begin(), probabilities.end())));
 }
 
-void Agent::train_state_brain(const State teacher_state)
-{
-	m_state_brain.credit_last_action(m_state_input_scratch,
-		static_cast<std::size_t>(teacher_state), 1.0f - m_autonomy);
-}
+// void Agent::train_state_brain(const State teacher_state)
+// {
+// 	m_state_brain.credit_last_action(m_state_input_scratch,
+// 		static_cast<std::size_t>(teacher_state), 1.0f - m_autonomy);
+// }
 
 float Agent::get_learning_rate() const
 {

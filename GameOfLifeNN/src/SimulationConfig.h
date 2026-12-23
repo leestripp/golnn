@@ -31,8 +31,8 @@ struct SimulationConfig
 	float intake_capacity = 0;
 	float predator_hit_gain = 5.0f;
 	ResponseMutation response_mutation = ResponseMutation::BASELINE;
-	std::size_t max_agents = 1000;
-	std::size_t max_food = 1000;
+	std::size_t max_agents = 0; // Zero selects the startup memory guard. Positive values can lower it.
+	std::size_t max_food = 0; // Automatic food memory budget unless a smaller limit is requested.
 	float predator_spawn_probability = 0.1f;
 	std::size_t food_spawn_interval_ticks = 300;
 	std::size_t food_spawn_amount = 5;
@@ -52,13 +52,14 @@ struct SimulationConfig
 	// Balanced batches assign real catalog tiers independently within each species.
 	bool mixed_brains = false;
 	BrainTier brain_tier = BrainTier::SMALL;
-	bool teachers_enabled = true;
+	// Historical teacher settings. No runtime switch can enable supervision.
+// 	bool teachers_enabled = true;
 	VisualMotionMode visual_motion = VisualMotionMode::OFF;
 	bool incremental_opponent = false, bite_alerts = false;
 	std::size_t feeder_window = 60, predator_window = 60;
 	VisualMotionMode opponent_motion = VisualMotionMode::OFF;
-	std::size_t state_teacher_ticks = 300;
-	std::size_t state_autonomy_ramp_ticks = 2000;
+// 	std::size_t state_teacher_ticks = 300;
+// 	std::size_t state_autonomy_ramp_ticks = 2000;
 	float state_exploration_rate = 0.05f;
 	// Generic outcome learning: autonomous state actions and sampled predator
 	// movement receive the subsequent energy delta as REINFORCE reward. No
@@ -100,7 +101,7 @@ struct SimulationConfig
 	float feeder_group_energy_radius = 3.0f;
 	float feeder_group_max_energy_saving = 0.15f;
 	std::size_t feeder_group_energy_neighbor_cap = 6;
-	bool use_batched_brains = true;
+// 	bool use_batched_brains = true;
 	// GUI builds publish immutable render snapshots; headless users can opt out.
 	bool publish_render_snapshots = true;
 

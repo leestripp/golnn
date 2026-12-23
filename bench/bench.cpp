@@ -29,7 +29,8 @@ namespace
 		std::size_t workers = 0;
 		VoxelSettings voxels;
 		bool swim_cost = false, thrust_cost = false;
-		std::size_t max_food = 1000;
+		std::size_t max_food = 0;
+		std::size_t max_agents = 0;
 		std::size_t plant_warmup = 0;
 		bool legacy_birth = false;
 		bool legacy_feeder_birth = false;
@@ -51,8 +52,8 @@ namespace
 		bool flat_metabolism = false;
 		bool equal_basal_cost = false;
 		bool one_step_credit = false;
-		std::size_t teacher_ticks = SimulationConfig{}.state_teacher_ticks;
-		std::size_t ramp_ticks = SimulationConfig{}.state_autonomy_ramp_ticks;
+// 		std::size_t teacher_ticks = SimulationConfig{}.state_teacher_ticks;
+// 		std::size_t ramp_ticks = SimulationConfig{}.state_autonomy_ramp_ticks;
 		float propulsion_cost = 0.02f;
 		float predator_basal_cost = 0.03f, predator_endurance = 0, shared_endurance = 0;
 		float predator_movement_multiplier = 1.0f;
@@ -62,11 +63,11 @@ namespace
 		bool spread_food = false;
 		float agent_radius = 0.45f;
 		bool linear_inertia = true;
-		bool teachers = true;
+// 		bool teachers = true;
 		VisualMotionMode motion = VisualMotionMode::OFF;
 		VisualMotionMode opponent = VisualMotionMode::OFF;
 		BrainTier brain_tier = BrainTier::SMALL;
-		bool use_batched_brains = true;
+// 		bool use_batched_brains = true;
 	};
 
 	std::size_t parse_size(const std::string_view value, const char* name)
@@ -123,12 +124,12 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food | --voxels SIDE] [--swim-cost] [--thrust-cost] [--max-food N] [--plant-warmup TICKS] [--voxel-interval TICKS] [--nutrients MASS] [--light 0..1] [--bottom-temp C] [--surface-temp C] [--diffusion RATE] [--decomposition RATE] [--growth RATE] [--telemetry PATH] [--agent-log PATH] [--history-interval TICKS] [--legacy-predator-birth] [--legacy-feeder-birth] [--incremental-opponent] [--bite-alerts] [--feeder-window TICKS] [--predator-window TICKS] [--intake-capacity ENERGY] [--hit-gain 0..5] [--response-mutation baseline|standard|broad] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--agent-radius R] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--predator-share 0..1] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT] [--predator-basal-cost RATE] [--predator-endurance ENERGY] [--shared-endurance ENERGY] [--predator-movement-multiplier FACTOR]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food | --voxels SIDE] [--swim-cost] [--thrust-cost] [--max-food N] [--max-agents N (0 automatic)] [--plant-warmup TICKS] [--voxel-interval TICKS] [--nutrients MASS] [--light 0..1] [--bottom-temp C (cool patches)] [--surface-temp C (warm patches)] [--diffusion RATE] [--decomposition RATE] [--growth RATE] [--telemetry PATH] [--agent-log PATH] [--history-interval TICKS] [--legacy-predator-birth] [--legacy-feeder-birth] [--incremental-opponent] [--bite-alerts] [--feeder-window TICKS] [--predator-window TICKS] [--intake-capacity ENERGY] [--hit-gain 0..5] [--response-mutation baseline|standard|broad] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--agent-radius R] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--predator-share 0..1] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT] [--predator-basal-cost RATE] [--predator-endurance ENERGY] [--shared-endurance ENERGY] [--predator-movement-multiplier FACTOR]\n";
 				std::exit(0);
 			}
 			if(arg == "--equal-basal-cost") options.equal_basal_cost = true;
 			else if(arg == "--flat-metabolism") options.flat_metabolism = true;
-			else if(arg == "--no-teachers") options.teachers = false;
+			else if(arg == "--no-teachers") continue; // All runs are autonomous.
 			else if(arg == "--agent-radius")
 			{
 				if(++i >= argc) throw std::invalid_argument("Missing agent radius");
@@ -147,16 +148,19 @@ namespace
 				else throw std::invalid_argument("Unknown visual motion mode");
 			}
 			else if(arg == "--one-step-credit") options.one_step_credit = true;
+// 			else if(arg == "--teacher-ticks" || arg == "--ramp-ticks")
+// 			{
+// 				if(++i >= argc || argv[i][0] == '-') throw std::invalid_argument("expected nonnegative tick count");
+// 				if(arg == "--teacher-ticks") options.teacher_ticks = parse_size_allow_zero(argv[i], "teacher ticks");
+// 				else options.ramp_ticks = parse_size(argv[i], "ramp ticks");
+// 			}
+// 			else if(arg == "--scalar-brains")
+// 			{
+// 				options.use_batched_brains = false;
+// 			}
 			else if(arg == "--teacher-ticks" || arg == "--ramp-ticks")
-			{
-				if(++i >= argc || argv[i][0] == '-') throw std::invalid_argument("expected nonnegative tick count");
-				if(arg == "--teacher-ticks") options.teacher_ticks = parse_size_allow_zero(argv[i], "teacher ticks");
-				else options.ramp_ticks = parse_size(argv[i], "ramp ticks");
-			}
-			else if(arg == "--scalar-brains")
-			{
-				options.use_batched_brains = false;
-			}
+				throw std::invalid_argument("Teacher schedules retired. Use the historical revision for supervised tests.");
+			else if(arg == "--scalar-brains") continue; // Compatibility with old scripts.
 			else if(arg == "--no-energy-learning" || arg == "--sample-frozen-policy")
 			{
 				options.energy_learning = false;
@@ -198,10 +202,15 @@ namespace
 			}
 			else if(arg == "--thrust-cost") options.thrust_cost = true;
 			else if(arg == "--swim-cost") options.swim_cost = true;
+			else if(arg == "--max-agents")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing population ceiling");
+				options.max_agents = parse_size_allow_zero(argv[i], "population ceiling");
+			}
 			else if(arg == "--max-food")
 			{
 				if(++i >= argc) throw std::invalid_argument("Missing food capacity");
-				options.max_food = parse_size(argv[i], "food capacity");
+				options.max_food = parse_size_allow_zero(argv[i], "food capacity");
 			}
 			else if(arg == "--plant-warmup")
 			{
@@ -341,27 +350,28 @@ namespace
 		config.predator_hit_gain = options.hit_gain;
 		config.voxels = options.voxels;
 		config.max_food = options.max_food;
+		config.max_agents = options.max_agents;
 		config.thrust_cost = options.thrust_cost;
 		config.swim_cost = options.swim_cost && !options.thrust_cost;
 		config.plant_warmup_ticks = options.plant_warmup;
 		config.seed = options.seed;
 		if(options.one_step_credit) config.energy_trace_decay = 0.0f;
-		config.state_teacher_ticks = options.teacher_ticks;
-		config.state_autonomy_ramp_ticks = options.ramp_ticks;
+// 		config.state_teacher_ticks = options.teacher_ticks;
+// 		config.state_autonomy_ramp_ticks = options.ramp_ticks;
 		if(!options.observations) config.observation_strength = 0;
 		config.reverse_profiles_after = options.reverse_after;
 		config.worker_count = options.workers;
 		config.mixed_brains = options.mixed_brains;
-		config.teachers_enabled = options.teachers;
+// 		config.teachers_enabled = options.teachers;
 		config.spread_initial_food = options.spread_food;
 		config.agent_radius = options.agent_radius;
 		config.linear_inertia = options.linear_inertia;
 		config.visual_motion = options.motion;
 		config.opponent_motion = options.opponent;
-		if(options.teachers && (options.motion != VisualMotionMode::OFF || options.opponent != VisualMotionMode::OFF))
-			throw std::invalid_argument("Directional motion requires --no-teachers");
+// 		if(options.teachers && (options.motion != VisualMotionMode::OFF || options.opponent != VisualMotionMode::OFF))
+// 			throw std::invalid_argument("Directional motion requires --no-teachers");
 		config.brain_tier = options.brain_tier;
-		config.use_batched_brains = options.use_batched_brains;
+// 		config.use_batched_brains = options.use_batched_brains;
 		config.publish_render_snapshots = false;
 		config.food_regrowth_mode = options.fixed_food ? FoodRegrowthMode::FIXED : FoodRegrowthMode::ADAPTIVE;
 		config.energy_reward_learning = options.energy_learning;
@@ -448,11 +458,11 @@ int main(int argc, char** argv)
 		          << " samples=" << options.samples
 		          << " seed=" << options.seed
 		          << " one_step_credit=" << options.one_step_credit
-		          << " teachers=" << options.teachers << " spread_food=" << options.spread_food
+		          << " teachers=" << 0 << " spread_food=" << options.spread_food
 		          << " linear_inertia=" << options.linear_inertia
 		          << " opponent_motion=" << visual_motion_name(options.opponent)
 		          << " visual_motion=" << visual_motion_name(options.motion)
-		          << " teacher_ticks=" << options.teacher_ticks << " ramp_ticks=" << options.ramp_ticks
+		          << " teacher_ticks=" << 0 << " ramp_ticks=" << 0
 		          << " sample_frozen_policy=" << options.sample_frozen_policy
 		          << " energy_learning=" << (options.energy_learning ? "on" : "off")
 		          << " thermoregulation=" << (options.thermoregulation ? "on" : "off")
@@ -461,7 +471,7 @@ int main(int argc, char** argv)
 		          << " reverse_after=" << options.reverse_after
 		          << " food_lifetime=" << options.food_lifetime
 		          << " brain_tier=" << (options.mixed_brains ? "mixed" : brain_tier_name(options.brain_tier))
-		          << " batched=" << (options.use_batched_brains ? "yes" : "no") << '\n';
+		          << " batched=" << "no" << '\n';
 
 		std::vector<double> times;
 		times.reserve(options.samples);

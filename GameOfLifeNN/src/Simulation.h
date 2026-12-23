@@ -111,7 +111,7 @@ private:
     // Helper functions for the simulation loop
 	void update_food_decay();
 	void update_food_regrowth();
-	void train_movement_brains();
+// 	void train_movement_brains();
 	void write_telemetry(bool force = false);
 	void write_header();
 	void record_agent(const Agent& agent, const char* event, std::size_t tick);
@@ -141,6 +141,9 @@ private:
 	// Predation is now a direct energy transfer. The drain from prey equals the gain for the predator.
 	static constexpr float PREDATION_DAMAGE = 5.0f;	// Feeder damage independent of intake
 	SimulationConfig m_config;
+	std::size_t m_memory_ceiling = 0;
+	std::size_t m_blocked_births = 0;
+	std::size_t m_blocked_spawns = 0;
 	VoxelWorld m_voxels;
 	std::size_t m_grown = 0, m_initial_plants = 0;
 	std::mt19937 m_rng;
@@ -168,14 +171,14 @@ private:
 	std::vector<Agent*> m_predator_scratch;
 	std::vector<Agent*> m_feeder_scratch;
 
-	struct MovementBatch
-	{
-		std::vector<Agent*> agents;
-		std::vector<ls3DRNN*> brains;
-		std::vector<const std::vector<float>*> commands;
-		std::vector<const std::vector<float>*> targets;
-	};
-	std::array<MovementBatch, BRAIN_TIER_COUNT> m_movement_batches;
+// 	struct MovementBatch
+// 	{
+// 		std::vector<Agent*> agents;
+// 		std::vector<ls3DRNN*> brains;
+// 		std::vector<const std::vector<float>*> commands;
+// 		std::vector<const std::vector<float>*> targets;
+// 	};
+// 	std::array<MovementBatch, BRAIN_TIER_COUNT> m_movement_batches;
 	std::vector<Agent> m_offspring_scratch;
 
 	std::size_t m_tick_count = 0;
