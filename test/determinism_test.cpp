@@ -168,3 +168,24 @@ TEST_CASE(mixed_spawns_respect_caps_and_manual_selection)
 }
 
 TEST_MAIN
+
+TEST_CASE(incremental_and_alert_replay_across_workers)
+{
+	SimulationConfig config;
+	config.seed = 170;
+	config.worker_count = 1;
+	config.bite_alerts = config.incremental_opponent = true;
+	config.teachers_enabled = false;
+	config.opponent_motion = VisualMotionMode::LEARN;
+	config.mixed_brains = true;
+	Simulation serial(20,0,3,config);
+	config.worker_count = 3;
+	Simulation parallel(20,0,3,config);
+	for(int tick=0; tick<65; ++tick)
+	{
+		serial.tick();
+		parallel.tick();
+		CHECK(serial.state_checksum() == parallel.state_checksum());
+	}
+	CHECK(serial.ecology_stats().feeder_attacks > 0);
+}

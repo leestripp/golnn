@@ -16,6 +16,7 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	m_predator_grid(world_size, SPATIAL_CELL_SIZE),
 	m_vegetable_grid(world_size, SPATIAL_CELL_SIZE),
 	m_meat_grid(world_size, SPATIAL_CELL_SIZE),
+	m_sound_grid(world_size, SPATIAL_CELL_SIZE),
 	m_contact_grid(world_size, std::max(4.0f, world_size / 32.0f)),
 	m_food_spawn_timer(0),
 	m_config(std::move(config)),
@@ -23,11 +24,17 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	m_rng(m_config.seed),
 	m_plant_rng(m_config.seed ^ 0x91ac743bu)
 {
+	for(const float value : {m_config.predator_basal_cost, m_config.predator_endurance, m_config.shared_endurance})
+		if(!std::isfinite(value) || value < 0)
+			throw std::invalid_argument("Predator metabolism and endurance must be finite and nonnegative");
 	if(!(m_config.predator_movement_multiplier >= 0) ||
 		!std::isfinite(m_config.movement_energy_cost_per_unit * m_config.predator_movement_multiplier))
 		throw std::invalid_argument("Invalid movement energy cost");
 	if(!(m_config.agent_radius >= 0 && m_config.agent_radius < 0.5f))
 		throw std::invalid_argument("Agent radius must be in [0, 0.5) to preserve contact feeding");
+	for(const auto ticks : {m_config.feeder_window, m_config.predator_window})
+		if(!ticks || ticks > std::numeric_limits<std::uint32_t>::max())
+			throw std::invalid_argument("Opponent window must fit a positive 32-bit tick count");
 	if(!(m_config.intake_capacity >= 0 && std::isfinite(m_config.intake_capacity)))
 		throw std::invalid_argument("Intake capacity must be finite and nonnegative");
 	if(!(m_config.predator_hit_gain >= 0 && m_config.predator_hit_gain <= PREDATION_DAMAGE))
@@ -75,6 +82,9 @@ void Simulation::tick() {
 	// Interaction sounds survive until the following perception pass instead
 	// of being cleared before any agent can hear them.
 	m_audible_sound_events.swap(m_sound_events);
+	m_sound_grid.clear();
+	for(std::size_t i = 0; i < m_audible_sound_events.size(); ++i)
+		m_sound_grid.insert(m_audible_sound_events[i].position, i);
 	m_sound_events.clear();
 	update_food_decay();
 	update_food_regrowth();
@@ -484,7 +494,7 @@ void Simulation::handle_agent_interactions()
 				}
 				if(closest_feeder_prey->isDead()) closest_feeder_prey->m_life.cause = "attack";
 			}
-			m_sound_events.push_back({glm::vec3(closest_feeder_prey->m_transform[3]), 1.0f});
+			m_sound_events.push_back({glm::vec3(closest_feeder_prey->m_transform[3]), 1.0f, m_config.bite_alerts});
 			continue;
 		}
 
@@ -1064,8 +1074,8 @@ void Simulation::write_header()
 		<< ",feeder_sightings,feeder_projected_distance,feeder_opponent_weight"
 		<< ",predator_sightings,predator_projected_distance,predator_opponent_weight"
 		<< ",linear_inertia,max_linear_acceleration,linear_drag,visual_motion,mean_visual_weight_x,mean_visual_weight_y,declined,toxic_declined,witnessed,profiles_swapped,observation_strength,reverse_profiles_after"
-		<< ",movement_energy_cost_per_unit,predator_movement_multiplier,agent_radius,contact_corrections,feeder_birth,predator_birth,predator_hit_gain,intake_capacity,hit_intake,meat_intake,offspring_reserve,response_mutation,voxel_side,voxel_interval,plant_warmup_ticks,initial_nutrients,initial_plants,bottom_temp,surface_temp,surface_light,diffusion,decomposition,growth,dissolved,organic,immature,food_minerals,agent_minerals,grown"
-		<< ",max_food,swim_cost,target_beneficial_plants_per_feeder,predator_basal_cost"
+		<< ",movement_energy_cost_per_unit,predator_movement_multiplier,agent_radius,contact_corrections,feeder_birth,predator_birth,predator_hit_gain,feeder_window,predator_window,incremental_opponent,bite_alerts,intake_capacity,hit_intake,meat_intake,offspring_reserve,response_mutation,voxel_side,voxel_interval,plant_warmup_ticks,initial_nutrients,initial_plants,bottom_temp,surface_temp,surface_light,diffusion,decomposition,growth,dissolved,organic,immature,food_minerals,agent_minerals,grown"
+		<< ",max_food,swim_cost,thrust_cost,target_beneficial_plants_per_feeder,predator_basal_cost,predator_endurance,shared_endurance"
 		<< ",feeder_small,feeder_medium,feeder_large,predator_small,predator_medium,predator_large,energy_per_extra_neuron,energy_trace_decay\n";
 }
 
@@ -1076,7 +1086,7 @@ bool Simulation::start_agent_history(const std::string& path)
 	if(!*file) return false;
 	m_agent_log = std::move(file);
 	*m_agent_log << "tick,event,id,parent,generation,birth,type,tier,age,energy,x,y,z,dx,dy,dz,travel,propulsion,"
-		"initial_weight,weight,sightings,first_sight,projected,hits,first_hit,last_hit,meals,children,opponent_delta,plant_abs_delta,changed_weights,offspring_reserve,motor_credits,positive_advantage,negative_advantage,positive_credits,intake_load,overload_cost\n";
+		"initial_weight,weight,sightings,first_sight,projected,hits,first_hit,last_hit,meals,children,opponent_delta,plant_abs_delta,changed_weights,offspring_reserve,motor_credits,positive_advantage,negative_advantage,positive_credits,intake_load,overload_cost,alert_ticks,fatigue,visible_propulsion,visible_thrust_fraction\n";
 	for(auto& a : m_agents)
 	{
 		a.m_life.id = m_next_id++;
@@ -1101,7 +1111,8 @@ void Simulation::record_agent(const Agent& a, const char* event, std::size_t tic
 		<< ',' << l.first_hit << ',' << l.last_hit << ',' << l.meals << ',' << l.children
 		<< ',' << l.opponent_delta << ',' << l.plant_delta << ',' << l.changed_weights << ',' << a.offspring_reserve()
 		<< ',' << l.motor_credits << ',' << l.positive_advantage << ',' << l.negative_advantage
-		<< ',' << l.positive_credits << ',' << a.intake_load() << ',' << l.overload_cost << '\n';
+		<< ',' << l.positive_credits << ',' << a.intake_load() << ',' << l.overload_cost << ',' << l.alert_ticks
+		<< ',' << a.m_fatigue << ',' << l.visible_propulsion << ',' << l.visible_thrust_fraction << '\n';
 }
 
 void Simulation::sample_agents()
@@ -1198,15 +1209,17 @@ void Simulation::write_telemetry(const bool force)
 		<< ',' << m_config.agent_radius << ',' << m_contact_corrections
 		<< ',' << (m_config.feeder_birth == Agent::BirthMode::SURPLUS ? "surplus" : "legacy")
 		<< ',' << (m_config.predator_birth == Agent::BirthMode::SURPLUS ? "surplus" : "legacy")
-		<< ',' << m_config.predator_hit_gain << ',' << m_config.intake_capacity << ',' << double(m_feeder_attacks)*m_config.predator_hit_gain
+		<< ',' << m_config.predator_hit_gain << ',' << m_config.feeder_window << ',' << m_config.predator_window
+		<< ',' << m_config.incremental_opponent << ',' << m_config.bite_alerts
+		<< ',' << m_config.intake_capacity << ',' << double(m_feeder_attacks)*m_config.predator_hit_gain
 		<< ',' << m_total_meat_eaten*50 << ',' << banked;
 	const auto& v = m_config.voxels;
 	*m_telemetry_output << ',' << mutation_name(m_config.response_mutation) << ',' << v.side << ',' << v.interval << ',' << m_config.plant_warmup_ticks << ',' << (v.side ? v.nutrients : 0) << ',' << m_initial_plants
 		<< ',' << v.bottom << ',' << v.surface << ',' << v.light << ',' << v.diffusion
 		<< ',' << v.decomposition << ',' << v.growth << ',' << dissolved << ',' << organic
 		<< ',' << immature << ',' << food_mass << ',' << agent_mass << ',' << m_grown
-		<< ',' << m_config.max_food << ',' << m_config.swim_cost
-		<< ',' << m_config.target_beneficial_plants_per_feeder << ',' << m_config.predator_basal_cost;
+		<< ',' << m_config.max_food << ',' << m_config.swim_cost << ',' << m_config.thrust_cost
+		<< ',' << m_config.target_beneficial_plants_per_feeder << ',' << m_config.predator_basal_cost << ',' << m_config.predator_endurance << ',' << m_config.shared_endurance;
 	for(const auto* counts : {&stats.feeder_tiers, &stats.predator_tiers})
 		for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
 			*m_telemetry_output << ',' << (*counts)[tier];
@@ -1299,6 +1312,7 @@ state_checksum::type Simulation::state_checksum() const
 			::state_checksum::add(hash, sound.position.y);
 			::state_checksum::add(hash, sound.position.z);
 			::state_checksum::add(hash, sound.intensity);
+			if(sound.distress) ::state_checksum::add(hash, std::uint64_t{1});
 		}
 	}
 	::state_checksum::add(hash, m_declined);

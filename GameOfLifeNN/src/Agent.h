@@ -86,6 +86,8 @@ public:
 	glm::mat4 m_transform;
 	glm::mat4 m_prev_transform;
 	glm::vec3 m_angular_velocity{0.0f}; // Body-local radians per tick
+	float m_fatigue = 0;
+	float m_thrust_units = 0;
 	float m_precontact_speed = 0;
 	glm::vec3 m_velocity{0.0f}; // Last accepted world-space movement / MAX_SPEED
 	// Observational only. No policy input, inherited credit or RNG draws.
@@ -96,6 +98,8 @@ public:
 		std::size_t last_hit = 0, meals = 0, children = 0;
 		std::size_t motor_credits = 0, positive_credits = 0;
 		double positive_advantage = 0, negative_advantage = 0;
+		std::size_t alert_ticks = 0;
+		double visible_propulsion = 0, visible_thrust_fraction = 0;
 		double overload_cost = 0;
 		double projected = 0, travel = 0, propulsion = 0;
 		float initial_weight = 0;

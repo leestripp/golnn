@@ -54,6 +54,8 @@ struct SimulationConfig
 	BrainTier brain_tier = BrainTier::SMALL;
 	bool teachers_enabled = true;
 	VisualMotionMode visual_motion = VisualMotionMode::OFF;
+	bool incremental_opponent = false, bite_alerts = false;
+	std::size_t feeder_window = 60, predator_window = 60;
 	VisualMotionMode opponent_motion = VisualMotionMode::OFF;
 	std::size_t state_teacher_ticks = 300;
 	std::size_t state_autonomy_ramp_ticks = 2000;
@@ -80,12 +82,15 @@ struct SimulationConfig
 	bool linear_inertia = true;
 	float max_linear_acceleration = 0.05f;
 	float linear_drag = 0.05f;
-	// Shared propulsion model: translation magnitude is throttle and only actual
-	// accepted displacement costs energy. Resting and clamped motion are free.
+	// Thrust mode charges active effort before obstruction. Other modes bill
+	// accepted displacement or estimated swimming work.
 	bool swim_cost = false;
+	bool thrust_cost = false;
 	float movement_energy_cost_per_unit = 0.02f;
 	float predator_movement_multiplier = 1.0f;
 	float predator_basal_cost = 0.03f;
+	float predator_endurance = 0; // Historical predator-only pilot.
+	float shared_endurance = 0; // Positive enables shared physiology for both species.
 	// Small-brain upkeep is included in basal metabolism.
 	float energy_per_extra_neuron = 0.00002f;
 	float energy_reward_normalization = 50.0f;

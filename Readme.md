@@ -6,11 +6,17 @@
 
 [Launch a configurable voxel tank](docs/voxel-world.md)
 
-[Session handoff for v0.11.0](HANDOFF.md) · [Research plan](plan.md)
+[Current handoff](HANDOFF.md) · [Research plan](plan.md)
 
 GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow predators move through a bounded 3D world, spend energy, find food and pass learned policies to their offspring. The experiment asks which behaviours tiny agents can learn from sensory experience and energy outcomes, and which still depend on teaching.
 
-**The milestone is feeder survival across generations.** In an untouched run with 100 starting agents, 904 feeders remained at tick 10,394. An individual can live for at most 5,000 ticks. The population persisted through turnover, but all predators were gone by tick 4,800.
+**Both species survived two teacher-free runs.** Feeders recovered from 31 to 477 on seed 3196691893 and from 31 to 443 on seed 1482433354. Both runs still had predators at close. See the [matched timeline, ancestry and limitations](experiments/recovery/README.md).
+
+After building, run `./tools/voxel_tank.sh` for the shared-endurance tank. Accept the defaults and enter either seed. The launcher suggests seed 42. A bare `./build/GameOfLifeNN/golnn` starts the older environment with supervision enabled.
+
+### Earlier comparisons
+
+In an earlier untouched run with 100 starting agents, 904 feeders remained at tick 10,394. An individual can live for at most 5,000 ticks. The population persisted through turnover, but all predators were gone by tick 4,800.
 
 | What we measured | Result | What it tells us |
 |---|---|---|
@@ -20,7 +26,7 @@ GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow pred
 
 The stock run also showed clustering. To establish flocking we need to measure coordinated movement over time and account for density, food patches and births near parents. [Earlier predator experiments](experiments/predator-policy/README.md) recorded extinction under different mechanics. Their results remain separate.
 
-Both species fund newborns from intake above their adult reserves. For the original voxel runs use `GOLNN_FEEDER_BIRTH=legacy GOLNN_PREDATOR_BIRTH=legacy` or benchmark flags `--legacy-feeder-birth --legacy-predator-birth`. See the [feeder study](experiments/feeder-birth/README.md). See [energy and reproduction](docs/model.md#reproduction-telemetry) and [intake comparisons](experiments/predator-intake/README.md).
+Both species fund newborns from intake above their adult reserves. To isolate the earlier birth rules use `GOLNN_FEEDER_BIRTH=legacy GOLNN_PREDATOR_BIRTH=legacy` or benchmark flags `--legacy-feeder-birth --legacy-predator-birth`. See the [feeder study](experiments/feeder-birth/README.md). See [energy and reproduction](docs/model.md#reproduction-telemetry) and [intake comparisons](experiments/predator-intake/README.md).
 
 ## Build and run
 
@@ -44,9 +50,9 @@ On Wayland, a Vulkan-enabled build tries Vulkan first. Use `GOLNN_RENDERER=openg
 
 Feeders spend 0.02000, 0.02216 or 0.02488 energy per tick for small, medium or large brains before movement and group savings. Predators spend 0.03000, 0.03216 or 0.03488. In the benchmark, `--equal-basal-cost` restores the 0.02 predator base rate and `--flat-metabolism` disables brain-size upkeep. Use separate result files for each model.
 
-Predators feed on living feeders. Deaths recycle remaining minerals into local organic matter in the voxel tank. No edible carcass is created. Legacy adaptive regrowth targets two beneficial plants per feeder. In the [voxel GUI](docs/voxel-world.md), growth is independent of population. It uses 10,000 nutrient units, a 0.044 growth setting, 2,000 shared food slots and speed-dependent swimming costs. Toxic plants count towards the global food cap only, never the nutrition target. Grouped feeders can save up to 15% of base metabolism. See the [diet comparison](experiments/no-cannibalism/README.md).
+Predators feed on living feeders. Deaths recycle remaining minerals into local organic matter in the voxel tank. No edible carcass is created. Legacy adaptive regrowth targets two beneficial plants per feeder. In the [voxel GUI](docs/voxel-world.md), growth is independent of population. It uses 10,000 nutrient units, a 0.044 growth setting, 2,000 shared food slots and shared thrust and fatigue mechanics. Toxic plants count towards the global food cap only, never the nutrition target. Grouped feeders can save up to 15% of base metabolism. See the [diet comparison](experiments/no-cannibalism/README.md).
 
-The GUI starts with 100 agents and 300 plants in voxel mode (150 in the legacy environment) in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Later spawns resume ordinary patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
+The GUI starts with 100 agents and 300 plants in voxel mode (150 in the legacy environment) in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Voxel growth follows local nutrients, light and temperature. The legacy environment uses patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
 
 The v0.10.1 stock studies above started entirely small-brained. Use `--brain-tier small --one-step-credit` in the benchmark to replay those seeds. For mixed populations, use `--brain-tier mixed`.
 
@@ -69,7 +75,7 @@ Set `GOLNN_TEACHERS=off` to start fully autonomous. Both species then sample mov
 GOLNN_TEACHERS=off GOLNN_SEED=4101106989 ./build/GameOfLifeNN/golnn
 ```
 
-Teacher-free GUI runs enable two independent responses. `GOLNN_VISUAL_MOTION` controls plant steering for feeders. `GOLNN_OPPONENT_MOTION` controls response to the nearest visible member of the other species for both populations. Each accepts `off`, `explore` (persistent perturbations only) or `learn` (update from energy changes). Set the opponent mode to `off` for the previous plant-only run. Both benchmark flags default to off. To match the teacher-free GUI use `./build/golnn_bench 1199 100 150 100 --seed 300 --brain-tier mixed --spread-food --no-teachers --visual-motion learn --opponent-motion learn` including one warm-up tick.
+Teacher-free GUI runs enable two independent responses. `GOLNN_VISUAL_MOTION` controls plant steering for feeders. `GOLNN_OPPONENT_MOTION` controls response to the nearest visible member of the other species for both populations. Each accepts `off`, `explore` (persistent perturbations only) or `learn` (update from energy changes). Set the opponent mode to `off` for the previous plant-only run. Both benchmark flags default to off. For a legacy teacher-free comparison use `./build/golnn_bench 1199 100 150 100 --seed 300 --brain-tier mixed --spread-food --no-teachers --visual-motion learn --opponent-motion learn` including one warm-up tick.
 
 The app normally picks a fresh seed. For reproducible starts set `GOLNN_SEED`, `GOLNN_TEACHER_TICKS` and `GOLNN_RAMP_TICKS` (positive ramp). The default state schedule remains 300/2000. Recent sampled state choices and predator movements now share energy credit with a decay of 0.9 per tick. See the [model](docs/model.md) for the weighting.
 
@@ -77,7 +83,7 @@ The app normally picks a fresh seed. For reproducible starts set `GOLNN_SEED`, `
 
 ## How the agents learn
 
-- **State selection.** A recurrent network chooses among eight states. New founders start with 300 teacher ticks followed by a 2,000-tick handover. Full state autonomy still allows exploration. Feeder movement continues to receive supervision.
+- **State selection.** A recurrent network chooses among eight states. With teachers enabled, new founders start with 300 teacher ticks followed by a 2,000-tick handover. Full state autonomy still allows exploration. Feeder movement continues to receive supervision.
 - **Movement.** The motor network learns body-relative translation and rotation. Both species accelerate or brake by up to 0.05 units/tick² with 5% linear drag. They turn at up to 5° per tick with a maximum change of 0.5° per tick² and 10% angular drag each tick. A trainable direct connection complements the hidden layers. Predators receive no pursuit target. Their sampled movements learn from energy changes.
 - **Eating.** Feeders see and smell plant characteristics. Within one unit, they taste the specific plant and sample a bite decision. The seed determines which profile is beneficial. Red and green show outcomes to the human viewer.
 - **Observation.** A feeder can learn from the last bite of each of up to three nearby visible diners. Witnesses update their own food preferences without receiving the diner’s energy. Their motor network senses the nearest observed meal location and outcome for 30 ticks, plus learned estimates for plants they currently see or smell.
@@ -113,3 +119,15 @@ in the benchmark. Mixed batches round to the nearest whole animal, giving
 95 feeders and 5 predators per 100 agents. Single-tier batches sample
 individually. This setting also applies to manually added batches. Offspring
 keep the parent species. The default share remains 0.10.
+
+### Bite alerts and incremental learning
+
+Both experiments default to off. Use `GOLNN_BITE_ALERTS=1` or
+`GOLNN_INCREMENTAL_OPPONENT=1` to enable either independently. In the
+benchmark add `--bite-alerts --incremental-opponent` to match. The
+60-tick exploration period remains the same. Both species learn steering
+from their own energy. [Experiment details](experiments/bite-alert/README.md).
+
+### Endurance
+
+For the voxel GUI propulsion settings use `--thrust-cost --shared-endurance 1 --predator-movement-multiplier 1.25` in the benchmark. Both species pay in proportion to active thrust. The predator pays 25% more at equal thrust. See [controls](docs/voxel-world.md) and [matched comparisons](experiments/endurance/README.md).

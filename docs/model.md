@@ -4,11 +4,13 @@
 
 The central distinction is **who chooses the goal, who executes it, and who decides to eat**. A feeder can choose its own state while a teacher still supplies the direction used for movement training. At contact, a separate predictor decides whether to bite. A predator learns movement without a pursuit teacher, but the environment resolves contact automatically.
 
+The [recovery runs](../experiments/recovery/README.md) use the voxel launcher with both teachers disabled. Teacher schedules below apply only when supervision is enabled. Headless benchmark defaults preserve the older controls.
+
 ## One tick
 
 1. Apply any scheduled profile reversal, expose the previous tick’s sounds, age food, update regrowth and snapshot agent transforms.
 2. Agents pay metabolism, credit the previous policy transition, sense the snapshot and choose a state. The state RNN advances once per tick. It preserves memory between ticks and truncates training at one transition.
-3. Train feeder movement, apply movement to both species, clamp positions and charge accepted displacement. Refresh spatial grids.
+3. Train feeder movement only when supervised. Apply thrust, drag, wall limits and contact resolution. Settle energy costs and fatigue, then refresh spatial grids.
 4. Resolve vegetation contacts, then witnessed bites, then predator contacts. Remove consumed food. Process deaths and births, rebuild agent grids, publish snapshots and write scheduled telemetry.
 
 Agent updates run on persistent workers. Interactions and reproduction run serially in stable order. The GUI simulation thread uses a fixed 33 ms step with bounded catch-up. GTK renders independently.
@@ -23,7 +25,7 @@ Agent updates run on persistent workers. Interactions and reproduction run seria
 | Food vision | 25 units | Nearest visible plant for feeders, meat for predators |
 | Feeder friend vision | 10 units | Nearby feeders supply social context |
 | Scent | 12 units | Strongest source in any direction. It can differ from the nearest visible item. |
-| Hearing | 20 units | Loudest interaction sound from the previous tick, in any direction |
+| Hearing | 20 units | Previous tick, all directions. With alerts enabled feeders prioritize nearby bites over meals. |
 | Taste and contact | Under 1 unit | Specific plant at contact, or automatic predator interaction |
 
 Opponent and food vision are capped at half the world width. Vision spans 300 degrees with close awareness inside one unit. Smell and hearing are omnidirectional. The origin is a valid location. For motor input, directions and velocity use body coordinates, heading stays absolute, distances use their sensor scales and pose translation uses half the world width. Physical coordinates remain in world units.
@@ -42,15 +44,15 @@ The GUI uses mixed batches by default. After applying the population cap, the si
 
 The feeder state teacher chooses FLEE for a visible predator, HUNT for visible food below 90% of reproduction energy when safe, otherwise ROAM. The predator teacher always chooses ROAM. The other available states are IDLE, REST, GRAZE, EXPLORE and INVESTIGATE. State names alone establish neither a successful movement nor an intention.
 
-After 300 ticks, founders increase autonomy over 2,000 ticks. Autonomy controls the probability of leaving the teacher and scales down state supervision. On that path, 5% of choices use uniform exploration by default. Other choices use the sampled state policy with energy learning enabled. Offspring inherit autonomy. A zero ramp keeps new founders teacher-controlled.
+With teachers enabled, after 300 ticks founders increase autonomy over 2,000 ticks. Autonomy controls the probability of leaving the teacher and scales down state supervision. On that path, 5% of choices use uniform exploration by default. Other choices use the sampled state policy with energy learning enabled. Offspring inherit autonomy. A zero ramp keeps new founders teacher-controlled.
 
-The feeder state input includes teacher-goal alignment. After selection, the movement goal reflects the chosen state and boundary context. Feeder motor training continues even at 100% state autonomy. Neither teacher distinguishes plants by nutrition. Predators have zero teacher-goal channels and no supervised motor target.
+During supervision the feeder state input includes teacher-goal alignment. After selection, the movement goal reflects the chosen state and boundary context. Feeder motor training continues even at 100% state autonomy. Neither teacher distinguishes plants by nutrition. Predators have zero teacher-goal channels and no supervised motor target.
 
 The movement network produces three translation components and four quaternion residuals. Adding one to the scalar quaternion component anchors a zero command at identity. Translation is limited to one world unit per tick.
 
 Both species start with zero angular velocity. At each tick the shortest body-local rotation requested by the network drives angular acceleration. Drag removes 10% of existing angular velocity per tick with no turn input. The combined change, including braking, is capped at 0.5°/tick² and total angular speed at 5°/tick. The applied orientation feeds back into the motor network. Earlier histories without angular settings used direct rotations.
 
-Translation now carries the previous accepted world-space velocity into the next tick. Combined motor and visual commands supply thrust up to 0.05 units/tick². Drag removes 5% of velocity per tick and the total velocity change is capped at 0.05 units/tick². Hard walls can stop the outward component immediately. Energy costs use the actual distance. History records `linear_inertia`, `max_linear_acceleration` and `linear_drag`. Historical isolated diagnostics retain direct displacement. Use `--instant-translation` in the benchmark for that control.
+Translation now carries the previous accepted world-space velocity into the next tick. Combined motor and visual commands supply thrust up to 0.05 units/tick². Drag removes 5% of velocity per tick and the total velocity change is capped at 0.05 units/tick². Hard walls can stop the outward component immediately. The tank charges active effort before obstruction. The legacy flat control charges accepted distance. History records `linear_inertia`, `max_linear_acceleration` and `linear_drag`. Historical isolated diagnostics retain direct displacement. Use `--instant-translation` in the benchmark for that control.
 
 A zero-initialized trainable linear path connects the command to all seven outputs. Predator Gaussian exploration uses standard deviations 0.10 for translation and 0.02 for rotation. Training batches accumulate over 30 ticks, with the last sampled action credited before the update.
 
@@ -64,7 +66,9 @@ Defaults are defined in [SimulationConfig.h](../GameOfLifeNN/src/SimulationConfi
 | Reproduction requirement | 55 committed offspring energy | 65 committed offspring energy |
 | Healthy reserve | 165 | 195 |
 | Basal cost per tick | 0.02 before group savings | 0.03 |
-| Flat propulsion cost per accepted unit | 0.02 | 0.02 |
+| Full thrust per tick in the voxel GUI | 0.02 | 0.025 |
+| Shared fatigue capacity / recovery per tick | 1 / 0.01 | 1 / 0.01 |
+| Flat propulsion cost per accepted unit in the headless control | 0.02 | 0.02 |
 
 Hunger is the fractional shortfall from healthy reserve, clamped to [0, 1]. Intake left over after filling the available reserves is discarded and costs 25% of the excess. Nearby feeders within three units reduce body metabolic loss with distance-weighted contributions, up to 15% across six full-strength neighbours. There is no reward for staying near friends.
 
@@ -104,7 +108,9 @@ History records `visual_motion`, `mean_visual_weight_x` and `mean_visual_weight_
 
 With teachers off, both species can learn an additional signed scalar on the nearest visible opponent’s body-local bearing. This scalar starts at zero with a separate seeded exploration stream. It adds to the other movement commands before the existing speed, inertia, drag and wall constraints. No automatic state change is involved.
 
-The first sighting opens a 60-action window using the same normalized energy return and update as plant steering. No opponent bias is applied after losing sight, but the window finishes to include delayed outcomes. Other energy changes during those ticks can affect the estimate. Only the learned scalar passes to offspring. A negative weight favours moving away. Actual motion also depends on other inputs, exploration and momentum.
+The first sighting opens a 60-action exploration window. When enabled, the standard opponent learner accumulates energy returns until the end. With incremental opponent credit, each next-tick reward changes the weight by 0.1 times the sampled noise times the reward less the previous baseline per tick, scaled by recent visibility. Visibility sets this factor to one. It decays by 0.9 per unseen step until the window closes. Weights stay in [−1,1]. The baseline updates once per completed window. Plant learning is unchanged. Both species use the same rule. A fatal blow can still end the victim's life before its own next update.
+
+Bite alerts are sensory only. A bite emits a distinct call at the victim's position even on a fatal hit. On the next tick, feeders within hearing range receive the nearest call through the body-local sound direction and negative sound intensity with magnitude 1/(1 + squared distance). This sign distinguishes a call from an ordinary meal. It never changes the observer's reward, state or steering directly. The victim can hear its own call. Predators retain ordinary sound perception. Individual logs count feeder ticks hearing a call as `alert_ticks`.
 
 CSV fields ending in `_opponent_weight` average current weights over each living species. Divide cumulative `_projected_distance` by `_sightings` for signed displacement per visible tick, or difference both counters before dividing for a time interval. This measures the animal’s own travel along the initial sight line. A positive value means toward the other animal. It does not include the other animal’s movement. `feeder_attacks` counts hits on feeders and `cannibal_attacks` remains zero for compatibility with older histories.
 
@@ -168,7 +174,7 @@ relative paths, including fast head-on crossings. It splits corrections
 equally along the contact normal, preserving tangential displacement. At
 walls the unblocked body takes up the remaining correction. Wall bounds
 still apply to centres. Corrected transforms feed the movement network,
-movement costs, contact queries and travel metrics. Spawn overlaps are
+historical distance costs, contact queries and travel metrics. Spawn overlaps are
 resolved before the next sensing phase without creating initial momentum.
 
 The solver allows at most six passes per phase. Dense piles and worlds
@@ -182,13 +188,12 @@ reward, damage, recovery timer, attack limit or species preference is added.
 In the flat control both species pay 0.02 per unit of accepted displacement.
 The headless flag `--predator-movement-multiplier FACTOR` and GUI variable
 `GOLNN_PREDATOR_MOVEMENT_MULTIPLIER` scale only the predator's rate.
-Use finite nonnegative values. The default factor is 1. It does not alter
-speed, acceleration, drag, collision physics, feeding or the basal rate.
+Use finite nonnegative values. The benchmark defaults to 1. With fatigue enabled this rate also affects available thrust.
 Both rates are recorded via `movement_energy_cost_per_unit` and
-`predator_movement_multiplier`. This is a linear distance charge. It does
+`predator_movement_multiplier`. In flat mode this is a linear distance charge. It does
 not separate active thrust from coasting or displacement caused by contact.
 
-Voxel GUI runs enable swimming costs by default. Benchmark runs opt in
+The earlier swimming model is available in the GUI with `GOLNN_THRUST_COST=0 GOLNN_SWIM_COST=1`. Benchmark runs opt in
 with `--swim-cost`. For previous speed u and current speed v, charge the
 same rate and species multiplier times
 `max(0, (v² − u²)/2 + 0.05 v³) / 0.0125` per tick. Use the smaller of
@@ -226,3 +231,25 @@ fits enters the existing reserve calculation immediately. Toxic bites
 retain their direct penalty. Birth leaves the parent's load intact and
 newborns start empty. The individual log records current `intake_load`
 and cumulative `overload_cost`. Attack eligibility is unchanged.
+
+### Shared thrust and endurance
+
+The voxel GUI uses the same motor law for both species. At stock acceleration,
+effort is the magnitude of the capped translation command after scaling for
+fatigue and low reserves, before drag, speed limits, walls or contact. The
+thrust charge scales with configured acceleration relative to 0.05. A push
+against a wall still costs energy. Coasting has zero propulsion charge.
+At full thrust feeders pay 0.02 and predators 0.025 per tick. Both still
+pay their existing basal and brain costs. This is a metabolic approximation.
+
+Each tick adds propulsion cost to fatigue and removes 0.01, bounded between
+zero and capacity (1). The available thrust fraction is
+`(1 - fatigue / capacity) * clamp(energy / 30, 0, 1)`. There is no pursuit
+trigger. Recovery never restores spent calories. Birth starts a fresh
+offspring with zero fatigue. The older predator-only endurance comparison
+uses recovery 0.04 and is superseded by positive shared endurance.
+
+Individual logs include current `fatigue`, cumulative `visible_propulsion`
+and cumulative available `visible_thrust_fraction` while an opponent was
+visible. Divide the cumulative values by sightings for averages. These
+include visible opponents regardless of movement direction.

@@ -1,6 +1,6 @@
 # Sensors as Attention Layers — Research Survey
 
-The [original research question](../prompt.txt) asked whether attention can combine sensor readings. This survey dates from 2026-11-28. The [current model](model.md) still uses fixed vectors. An attention experiment remains on the [research plan](../plan.md).
+The [original research question](../prompt.txt) asked whether attention can combine sensor readings. This survey dates from 2026-11-28. The [current model](model.md) still uses fixed vectors. The [shared-endurance observations](../experiments/recovery/README.md) use these fixed vectors. An attention experiment remains on the [research plan](../plan.md).
 
 A sensor token can represent one modality or one observed entity. Self-attention lets tokens exchange information. Cross-attention lets a smaller set of learned queries collect information from them. The references below motivate a design to test. They do not establish a benefit in this simulation.
 

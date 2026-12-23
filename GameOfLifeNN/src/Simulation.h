@@ -39,6 +39,7 @@ struct Food {
 struct SoundEvent {
     glm::vec3 position;
     float intensity;
+    bool distress = false;
 };
 
 class Simulation
@@ -78,6 +79,7 @@ public:
     SpatialGrid m_predator_grid;
     SpatialGrid m_vegetable_grid;
     SpatialGrid m_meat_grid;
+    SpatialGrid m_sound_grid;
     static constexpr float SPATIAL_CELL_SIZE = 30.0f;
     void rebuild_spatial_grids();
 	state_checksum::type state_checksum() const;

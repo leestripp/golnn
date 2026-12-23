@@ -834,6 +834,25 @@ TEST_CASE(opponent_windows_only_start_on_sighting_and_credit_signed_outcomes)
 	CHECK(frozen.weights().x == 0);
 }
 
+TEST_CASE(short_opponent_windows_preserve_delayed_credit_until_the_cutoff)
+{
+	for(const auto ticks : {15u, 30u, 60u})
+	{
+		VisualMotion response(42);
+		for(unsigned i = 0; i < ticks; ++i)
+		{
+			response.begin_opponent_step(i == 0, true);
+			CHECK(response.weights().x == 0);
+			response.credit(i == 2 ? -1.f : 0.f, ticks);
+		}
+		CHECK(response.weights().x != 0);
+		const float learned = response.weights().x;
+		response.begin_opponent_step(false, true);
+		response.credit(1.f, ticks);
+		CHECK(response.weights().x == learned);
+	}
+}
+
 TEST_CASE(opponent_response_excludes_same_species_and_starts_fresh_in_children)
 {
 	for(bool same_species : {true, false})
@@ -979,4 +998,130 @@ TEST_CASE(swimming_charges_acceleration_and_cubic_cruise)
 	CHECK(swim_units(0.5f, 0.5f) == 0.5f);
 	CHECK(swim_units(1, 1) == 4);
 	CHECK(swim_units(0.45f, 0.5f) > swim_units(0.5f, 0.5f));
+}
+
+TEST_CASE(incremental_opponent_updates_before_resampling_without_double_credit)
+{
+	VisualMotion direct(42), delayed(42), frozen(42), fading(42);
+	for(int i = 0; i < 60; ++i)
+	{
+		direct.begin_opponent_step(true, true);
+		delayed.begin_opponent_step(true, true);
+		frozen.begin_opponent_step(true, false);
+		fading.begin_opponent_step(i == 0, true);
+		direct.credit(i == 0 ? -0.1f : 0, 60, true);
+		delayed.credit(i == 0 ? -0.1f : 0);
+		frozen.credit(-0.1f, 60, true);
+		fading.credit(i == 1 ? -0.1f : 0, 60, true, 0.5f);
+		CHECK(direct.weights().x != 0);
+		CHECK(frozen.weights().x == 0);
+		if(i < 59) CHECK(delayed.weights().x == 0);
+	}
+	CHECK_NEAR(direct.weights().x, delayed.weights().x, 1e-6f);
+	CHECK_NEAR(fading.weights().x, direct.weights().x*0.5f, 1e-6f);
+}
+
+TEST_CASE(lethal_bite_alert_reaches_local_feeders_before_their_next_action)
+{
+	using Type = Agent::AgentType;
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.bite_alerts = true;
+	config.teachers_enabled = false;
+	config.max_linear_acceleration = 0;
+	config.agent_radius = 0;
+	config.hearing_radius = 10;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	Simulation sim(0,0,100,config);
+	sim.m_agents.push_back(make_agent(Type::PREDATOR, glm::vec3(0), 50));
+	sim.m_agents.push_back(make_agent(Type::FEEDER, glm::vec3(0,0,5), 50));
+	sim.m_agents.push_back(make_agent(Type::FEEDER, glm::vec3(0,0,12), 50));
+	sim.m_agents.push_back(make_agent(Type::FEEDER, glm::vec3(0), 3));
+	sim.tick();
+	CHECK(sim.m_agents.size() == 3);
+	CHECK(sim.m_agents[1].m_life.alert_ticks == 0);
+	// A much louder meal must not mask the alarm.
+	sim.m_sound_events.push_back({glm::vec3(0,0,5),0.5f});
+	sim.tick();
+	CHECK(sim.m_agents[0].m_perception[perception::SOUND_INTENSITY] > 0);
+	CHECK(sim.m_agents[1].m_perception[perception::SOUND_INTENSITY] < 0);
+	CHECK_NEAR(sim.m_agents[1].m_perception[perception::SOUND_DIRECTION+2],-1,1e-6f);
+	CHECK(sim.m_agents[1].m_life.alert_ticks == 1);
+	CHECK(sim.m_agents[2].m_life.alert_ticks == 0);
+	CHECK_NEAR(sim.m_agents[1].m_energy,49.96f,1e-4f);
+	sim.tick();
+	CHECK(sim.m_agents[1].m_perception[perception::SOUND_INTENSITY] == 0);
+}
+
+TEST_CASE(thrust_billing_is_linear_and_recovery_does_not_restore_energy)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.thrust_cost = true;
+	config.predator_movement_multiplier = 8;
+	config.predator_endurance = 10;
+	config.predator_basal_cost = 0.06f;
+	const glm::vec3 axis(1,0,0);
+	CHECK(linear_motion::thrust_units(glm::vec3(0),1,config) == 0);
+	CHECK(linear_motion::thrust_units(0.5f*axis,1,config) == 0.5f);
+	CHECK(linear_motion::thrust_units(-axis,1,config) == 1);
+	CHECK(linear_motion::thrust_units(2.f*axis,1,config) == 1);
+	CHECK(linear_motion::thrust_fraction(5,150,10) == 0.5f);
+	CHECK(linear_motion::thrust_fraction(0,15,10) == 0.5f);
+	CHECK(linear_motion::thrust_fraction(0,15,0) == 1.f);
+	CHECK_NEAR(linear_motion::fatigue_after(1,0,10),0.96f,1e-6f);
+	CHECK_NEAR(linear_motion::fatigue_after(1,0.16f,10),1.12f,1e-6f);
+	Simulation sim(0,0,100,config);
+	for(auto type : {Agent::AgentType::PREDATOR,Agent::AgentType::FEEDER})
+	{
+		Agent a(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+			glm::mat4(1),type,0.05f,100,4,42,BrainTier::CUSTOM);
+		CHECK(a.prepare_update(sim));
+		a.finish_update(sim,true);
+		CHECK(a.m_thrust_units > 0);
+		const float cost = (type == Agent::AgentType::PREDATOR ? 0.16f : 0.02f)*a.m_thrust_units;
+		a.m_transform[3] = a.m_prev_transform[3]; // Fully obstructed after propulsion.
+		a.settle_motion(sim);
+		CHECK_NEAR(a.m_life.propulsion,cost,1e-6f);
+		CHECK_NEAR(a.m_energy,100.f-(type == Agent::AgentType::PREDATOR ? 0.06f : 0.02f)-cost,1e-5f);
+		a.settle_motion(sim);
+		CHECK_NEAR(a.m_life.propulsion,cost,1e-6f);
+		if(type == Agent::AgentType::FEEDER) CHECK(a.m_fatigue == 0);
+	}
+}
+
+TEST_CASE(shared_endurance_prices_identical_thrust_and_recovers_at_rest)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.thrust_cost = true;
+	config.predator_movement_multiplier = 1.25f;
+	config.shared_endurance = 1;
+	Simulation sim(0,0,100,config);
+	for(auto type : {Agent::AgentType::PREDATOR,Agent::AgentType::FEEDER})
+	{
+		Agent a(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+			glm::mat4(1),type,0.05f,100,4,42,BrainTier::CUSTOM);
+		const bool predator = type == Agent::AgentType::PREDATOR;
+		const float capacity = linear_motion::endurance(config,predator);
+		CHECK(capacity == 1);
+		for(int i=0; i<100; ++i)
+		{
+			CHECK(a.prepare_update(sim));
+			a.finish_update(sim,true);
+			// Same sustained full throttle demand, scaled by remaining stamina.
+			a.m_thrust_units = linear_motion::thrust_fraction(a.m_fatigue,a.m_energy,capacity);
+			a.settle_motion(sim);
+			if(i == 0) CHECK_NEAR(a.m_life.propulsion, predator ? 0.025f : 0.02f,1e-6f);
+		}
+		CHECK_NEAR(1.f-a.m_fatigue,predator ? 0.44771f : 0.56631f,1e-4f);
+		for(int i=0; i<60; ++i)
+		{
+			CHECK(a.prepare_update(sim));
+			a.finish_update(sim,true);
+			a.m_thrust_units = 0;
+			a.settle_motion(sim);
+		}
+		CHECK(a.m_fatigue == 0);
+	}
 }

@@ -288,7 +288,9 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 		+ (1.0f - baseline_decay) * m_last_energy_reward;
 
 	m_visual_motion.credit(m_last_energy_reward);
-	m_opponent_motion.credit(m_last_energy_reward);
+	m_opponent_motion.credit(m_last_energy_reward,
+		m_type == AgentType::FEEDER ? config.feeder_window : config.predator_window,
+		config.incremental_opponent, config.energy_trace_decay);
 	const float decay = std::clamp(config.energy_trace_decay, 0.0f, 0.9999f);
 	if(config.energy_reward_learning)
 	{
@@ -354,20 +356,28 @@ void Agent::finish_update(const Simulation& world, bool defer_cost)
 	m_gradient_accumulation_step++;
 
 	glm::vec3 current_pos = m_transform[3];
-	if(world.get_config().linear_inertia)
+	const auto& config = world.get_config();
+	const float capacity = linear_motion::endurance(config, m_type == AgentType::PREDATOR);
+	const float available = linear_motion::thrust_fraction(m_fatigue, m_energy, capacity);
+	if(m_opponent_visible) m_life.visible_thrust_fraction += available;
+	const glm::vec3 origin = m_prev_transform[3];
+	const auto request = available * (current_pos - origin);
+	if(config.thrust_cost)
+		m_thrust_units = linear_motion::thrust_units(request, MAX_SPEED, config);
+	if(config.linear_inertia)
 	{
-		const glm::vec3 origin = m_prev_transform[3];
 		// m_velocity comes from the last clamped displacement, so no
 		// outward speed accumulates while the agent pushes against a wall.
 		current_pos = origin + linear_motion::advance(m_velocity * MAX_SPEED,
-			current_pos - origin, MAX_SPEED, world.get_config());
+			request, MAX_SPEED, config);
 	}
+	else if(available < 1.f) current_pos = origin + request;
 	const float half_world_size = world.m_world_size / 2.0f;
 	current_pos.x = std::clamp(current_pos.x, -half_world_size, half_world_size);
 	current_pos.y = std::clamp(current_pos.y, -half_world_size, half_world_size);
 	current_pos.z = std::clamp(current_pos.z, -half_world_size, half_world_size);
 	m_transform[3] = glm::vec4(current_pos, 1.0f);
-	if(world.get_config().swim_cost)
+	if(config.swim_cost && !config.thrust_cost)
 		m_precontact_speed = glm::distance(current_pos, glm::vec3(m_prev_transform[3]));
 	if(!defer_cost) settle_motion(world);
 }
@@ -376,21 +386,23 @@ void Agent::settle_motion(const Simulation& world)
 {
 	if(!m_movement_pending) return;
 	const glm::vec3 current_pos = m_transform[3];
-	// Both types use translation magnitude as throttle. Charge only accepted
-	// world-space displacement after boundary clamping. Predator energy REINFORCE
-	// therefore learns whether movement was worth its cost; feeder teachers can
-	// request rest through exactly the same propulsion model.
-	const float accepted_distance = glm::distance(current_pos, glm::vec3(m_prev_transform[3]));
 	const auto& config = world.get_config();
 	const float multiplier = m_type == AgentType::PREDATOR ? config.predator_movement_multiplier : 1.0f;
-	// A contact may push an agent farther than it swam.
-	const float units = config.swim_cost
-		? linear_motion::swim_units(glm::length(m_velocity) * MAX_SPEED,
-			std::min(m_precontact_speed, accepted_distance))
-		: accepted_distance;
+	float units = m_thrust_units;
+	if(!config.thrust_cost)
+	{
+		// Historical controls bill distance or work after wall and contact resolution.
+		const float distance = glm::distance(current_pos, glm::vec3(m_prev_transform[3]));
+		units = config.swim_cost ? linear_motion::swim_units(glm::length(m_velocity) * MAX_SPEED,
+			std::min(m_precontact_speed, distance)) : distance;
+	}
 	const float cost = std::max(0.0f, config.movement_energy_cost_per_unit) * multiplier * units;
 	m_energy -= cost;
 	m_life.propulsion += cost;
+	if(m_opponent_visible) m_life.visible_propulsion += cost;
+	const float capacity = linear_motion::endurance(config, m_type == AgentType::PREDATOR);
+	m_fatigue = linear_motion::fatigue_after(m_fatigue, cost, capacity,
+		config.shared_endurance > 0 ? 0.01f : 0.04f);
 	m_brain.set_state(m_transform);
 
 	const float max_energy = (m_type == AgentType::PREDATOR) ? PREDATOR_ENERGY_TO_REPRODUCE : FEEDER_ENERGY_TO_REPRODUCE;
@@ -626,27 +638,35 @@ std::vector<float>& Agent::perceive(const Simulation& world)
 
 	glm::vec3 loudest_sound_dir(0.0f);
 	float max_sound_intensity = 0.0f;
-	for(const SoundEvent& sound : world.m_audible_sound_events)
-	{
+	// A bite has a distinct timbre for feeders. Keep the nearest alarm
+	// audible over ordinary feeding sounds, even if the victim died.
+	bool alarm = false;
+	std::size_t selected = world.m_audible_sound_events.size();
+	world.m_sound_grid.visit(agent_pos, hearing_radius, [&](std::size_t i) {
+		const auto& sound = world.m_audible_sound_events[i];
 		const glm::vec3 offset = sound.position - agent_pos;
 		const float dist_sq = glm::length2(offset);
-		if(dist_sq < hearing_radius * hearing_radius)
+		if(dist_sq >= hearing_radius * hearing_radius) return;
+		const bool distress = sound.distress && m_type == AgentType::FEEDER;
+		if(alarm && !distress) return;
+		const float intensity = sound.intensity / (dist_sq + 1.0f);
+		if(distress != alarm || intensity > max_sound_intensity ||
+			(intensity == max_sound_intensity && i < selected))
 		{
-			const float perceived_intensity = sound.intensity / (dist_sq + 1.0f);
-			if(perceived_intensity > max_sound_intensity)
-			{
-				max_sound_intensity = perceived_intensity;
-				loudest_sound_dir = offset;
-			}
+			selected = i;
+			alarm = distress;
+			max_sound_intensity = intensity;
+			loudest_sound_dir = offset;
 		}
-	}
+	});
+	if(alarm) ++m_life.alert_ticks;
 	if(max_sound_intensity > 0.0f)
 	{
 		if(glm::length2(loudest_sound_dir) > 1e-6f) loudest_sound_dir = glm::normalize(loudest_sound_dir);
 		values[perception::SOUND_DIRECTION] = loudest_sound_dir.x;
 		values[perception::SOUND_DIRECTION + 1] = loudest_sound_dir.y;
 		values[perception::SOUND_DIRECTION + 2] = loudest_sound_dir.z;
-		values[perception::SOUND_INTENSITY] = std::min(max_sound_intensity, 1.0f);
+		values[perception::SOUND_INTENSITY] = (alarm ? -1.f : 1.f) * std::min(max_sound_intensity, 1.0f);
 	}
 
 	glm::vec3 boundary_avoidance(0.0f);
@@ -1096,6 +1116,7 @@ Agent Agent::reproduce(ResponseMutation mode, BirthMode birth) {
 state_checksum::type Agent::checksum() const
 {
 	auto hash = state_checksum::initial;
+	if(m_fatigue != 0) state_checksum::add(hash, m_fatigue);
 	if(m_intake_load != 0) state_checksum::add(hash, m_intake_load);
 	if(m_offspring_reserve != 0) state_checksum::add(hash, m_offspring_reserve);
 	food_policy.checksum(hash);

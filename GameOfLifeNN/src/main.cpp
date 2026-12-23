@@ -81,7 +81,6 @@ namespace
 			std::cerr << "GOLNN_PREDATOR_SHARE must be between 0 and 1\n";
 			std::exit(EXIT_FAILURE);
 		}
-		read_setting("GOLNN_PREDATOR_MOVEMENT_MULTIPLIER", config.predator_movement_multiplier);
 		read_setting("GOLNN_AGENT_RADIUS", config.agent_radius);
 		read_setting("GOLNN_HIT_GAIN", config.predator_hit_gain);
 		const auto birth_mode = [](const char* name) {
@@ -98,15 +97,31 @@ namespace
 			config.plant_warmup_ticks = 750;
 			config.max_food = 2000;
 			config.intake_capacity = 100;
+			config.predator_movement_multiplier = 1.25f;
+			config.shared_endurance = 1;
 			config.voxels.growth = 0.044;
 			config.voxels.nutrients = 10000;
 		}
+		read_setting("GOLNN_PREDATOR_BASAL_COST", config.predator_basal_cost);
+		read_setting("GOLNN_PREDATOR_MOVEMENT_MULTIPLIER", config.predator_movement_multiplier);
+		read_setting("GOLNN_SHARED_ENDURANCE", config.shared_endurance);
 		read_setting("GOLNN_INTAKE_CAPACITY", config.intake_capacity);
+		unsigned alerts = 0;
+		unsigned incremental = 0;
+		read_setting("GOLNN_BITE_ALERTS", alerts);
+		read_setting("GOLNN_INCREMENTAL_OPPONENT", incremental);
+		if(alerts > 1 || incremental > 1) throw std::invalid_argument("Alert and credit switches require 0 or 1");
+		config.bite_alerts = alerts != 0;
+		config.incremental_opponent = incremental != 0;
 		read_setting("GOLNN_MAX_FOOD", config.max_food, std::size_t{1});
 		unsigned swim = config.voxels.side ? 1 : 0;
 		read_setting("GOLNN_SWIM_COST", swim);
 		if(swim > 1) throw std::invalid_argument("GOLNN_SWIM_COST must be 0 or 1");
-		config.swim_cost = swim != 0;
+		unsigned thrust = config.voxels.side ? 1 : 0;
+		read_setting("GOLNN_THRUST_COST", thrust);
+		if(thrust > 1) throw std::invalid_argument("GOLNN_THRUST_COST must be 0 or 1");
+		config.thrust_cost = thrust != 0;
+		config.swim_cost = swim != 0 && !config.thrust_cost;
 		read_setting("GOLNN_PLANT_WARMUP", config.plant_warmup_ticks);
 		read_setting("GOLNN_VOXEL_INTERVAL", config.voxels.interval, std::size_t{1});
 		read_setting("GOLNN_NUTRIENTS", config.voxels.nutrients);

@@ -2,7 +2,7 @@
 
 # AGENTS.md — GameOfLifeNN
 
-Work on `main`. Use `build/` for routine development, tests and benchmarks. See [the v0.11.0 handoff](HANDOFF.md) for the current baseline and next experiments.
+Work on `main`. Use `build/` for routine development, tests and benchmarks. See [the shared-endurance handoff](HANDOFF.md) for the current baseline and next experiments.
 
 **Core experiment.** Test what agents learn from sensors and energy preservation. Hunger and satiation are shared physiological inputs. Keep teacher supervision separate from evidence of autonomous learning. Freeze hypotheses and settings before full experiments, retain negative findings and never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding or flocking.
 
@@ -10,7 +10,8 @@ Work on `main`. Use `build/` for routine development, tests and benchmarks. See 
 
 - [User guide](Readme.md) covers installation, controls and history. [Model reference](docs/model.md) documents the tick, neural inputs, energy and interactions.
 - [Experiment guide](experiments/README.md) distinguishes telemetry, controls and archived model generations. [Research plan](plan.md) tracks outstanding work.
-- The stock run on seed 1073256351 ended with 904 feeders at tick 10,394. Predators were gone by tick 4,800. Clustering and population-level food discrimination require controlled follow-up.
+- The [voxel recovery runs](experiments/recovery/README.md) used teachers off, 60-tick responses, shared endurance 1 and a 1.25× predator propulsion multiplier. Use `./tools/voxel_tank.sh` for this setup.
+- The historical stock run on seed 1073256351 ended with 904 feeders at tick 10,394. Predators were gone by tick 4,800. Clustering and population-level food discrimination require controlled follow-up.
 
 ## Architecture
 
@@ -18,7 +19,7 @@ The GUI defaults to balanced mixed batches. Headless defaults retain the small-t
 
 The C++23 core runs independently of GTK. Each agent owns an eight-state recurrent policy and a movement network with a 4×4 transform as hidden state. Feeders also use a two-weight bite predictor. Offspring inherit the parent's tier, mutated neural policies, autonomy and food weights. Clear hidden decision memory, gradients and pending credit. Synchronize the newborn's pose, previous pose and movement state after clamping.
 
-Feeder movement receives supervision throughout life. Predator movement learns from sampled action outcomes. The state teacher supplies ROAM only to predators. Predators attack nearby feeders before eating meat. They cannot attack other predators. Dead feeders can leave meat inside world bounds. Bounded adaptive regrowth is the default.
+With teachers enabled, feeder movement receives supervision throughout life. Predator movement learns from sampled action outcomes. The state teacher supplies ROAM only to predators. Predators attack nearby feeders before eating meat. They cannot attack other predators. Deaths in voxel worlds return minerals to local organic matter. No deaths spawn meat. Non-voxel worlds default to bounded adaptive regrowth.
 
 ## Build and verification
 
@@ -74,10 +75,10 @@ cmake --build build --target cppcheck
   related senses. `m_sound_events` holds new interaction events and
   `m_audible_sound_events` holds the previous tick for perception; do not clear the
   audible buffer before agents sense it.
-- Vegetation propagation: default 75% of spawns spread from an existing plant within
+- Legacy vegetation propagation: default 75% of spawns spread from an existing plant within
   1 unit; 25% seed new patches. `vegetation_cluster_probability = 0` restores uniform
   spawning. Propagation is transitive (children can leave the founder's radius), and
-  meat placement is unchanged. Keep spawning serial and deterministic.
+  Voxel growth uses local light, temperature and nutrients. Keep spawning serial and deterministic.
 - State autonomy: 300 teacher ticks, then a 2,000-tick handover ramp and 5% bounded
   exploration (`SimulationConfig`). Teacher gradients fade with autonomy. Offspring
   inherit and mutate both brains plus autonomy; do not randomize the state brain on
@@ -114,13 +115,13 @@ cmake --build build --target cppcheck
   types anchor raw quaternions to identity (`w += 1`); feeder teacher targets store
   `desired_w - 1`, preserving their intended turn. Merely shrinking zero-centered raw
   quaternion noise does not reduce normalized rotation. Translation magnitude is the
-  shared throttle: both types pay `movement_energy_cost_per_unit * accepted_distance`
-  after boundary clamping (default 0.02, flat for the entire lifespan, no free-start
-  curriculum). Adaptive regrowth targets one beneficial plant per feeder. Body metabolism is 0.02/tick for feeders and 0.03 for predators, plus 0.00002 per catalog hidden neuron above 108. Group savings apply only to body metabolism. Predation transfers 5
+  shared throttle. Voxel GUI runs charge active thrust before obstruction, with
+  shared fatigue and a predator multiplier. Preserve accepted-distance and
+  swimming controls. Legacy adaptive regrowth targets two beneficial plants per feeder. Body metabolism is 0.02/tick for feeders and 0.03 for predators, plus 0.00002 per catalog hidden neuron above 108. Group savings apply only to body metabolism. Predation transfers 5
   energy from prey to predator. Meat and beneficial plants supply 50 before reserve limits. Toxic plants cost 25. Both types expose
   normalized hunger in perception layout v6 (61 movement inputs, 23 state inputs).
-  Healthy reserve is 1.5 times reproduction energy; excess food is discarded and
-  costs 25% of the excess as generic energy. Hunger never forces a movement/state
+  Healthy reserve is 1.5 times reproduction energy. Surplus funds offspring.
+  Recent intake overload and remaining excess each cost 25% on their respective discarded amounts. Hunger never forces a movement/state
   action and there is no feeding/attack timer. The batched supervised movement
   path must exclude predators. Offspring are constructed fresh, so pending action credit
   must not be copied onto a child.

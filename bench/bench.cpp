@@ -28,11 +28,14 @@ namespace
 		std::uint32_t seed = 12345;
 		std::size_t workers = 0;
 		VoxelSettings voxels;
-		bool swim_cost = false;
+		bool swim_cost = false, thrust_cost = false;
 		std::size_t max_food = 1000;
 		std::size_t plant_warmup = 0;
 		bool legacy_birth = false;
 		bool legacy_feeder_birth = false;
+		bool incremental_opponent = false, bite_alerts = false;
+		std::size_t history_interval = 100;
+		std::size_t feeder_window = 60, predator_window = 60;
 		float intake_capacity = 0;
 		float hit_gain = 5;
 		ResponseMutation mutation = ResponseMutation::BASELINE;
@@ -51,6 +54,7 @@ namespace
 		std::size_t teacher_ticks = SimulationConfig{}.state_teacher_ticks;
 		std::size_t ramp_ticks = SimulationConfig{}.state_autonomy_ramp_ticks;
 		float propulsion_cost = 0.02f;
+		float predator_basal_cost = 0.03f, predator_endurance = 0, shared_endurance = 0;
 		float predator_movement_multiplier = 1.0f;
 		std::size_t food_lifetime = 1800;
 		std::string telemetry_path, agent_log;
@@ -119,7 +123,7 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food | --voxels SIDE] [--swim-cost] [--max-food N] [--plant-warmup TICKS] [--voxel-interval TICKS] [--nutrients MASS] [--light 0..1] [--bottom-temp C] [--surface-temp C] [--diffusion RATE] [--decomposition RATE] [--growth RATE] [--telemetry PATH] [--agent-log PATH] [--legacy-predator-birth] [--legacy-feeder-birth] [--intake-capacity ENERGY] [--hit-gain 0..5] [--response-mutation baseline|standard|broad] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--agent-radius R] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--predator-share 0..1] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT] [--predator-movement-multiplier FACTOR]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food | --voxels SIDE] [--swim-cost] [--thrust-cost] [--max-food N] [--plant-warmup TICKS] [--voxel-interval TICKS] [--nutrients MASS] [--light 0..1] [--bottom-temp C] [--surface-temp C] [--diffusion RATE] [--decomposition RATE] [--growth RATE] [--telemetry PATH] [--agent-log PATH] [--history-interval TICKS] [--legacy-predator-birth] [--legacy-feeder-birth] [--incremental-opponent] [--bite-alerts] [--feeder-window TICKS] [--predator-window TICKS] [--intake-capacity ENERGY] [--hit-gain 0..5] [--response-mutation baseline|standard|broad] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--agent-radius R] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--predator-share 0..1] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT] [--predator-basal-cost RATE] [--predator-endurance ENERGY] [--shared-endurance ENERGY] [--predator-movement-multiplier FACTOR]\n";
 				std::exit(0);
 			}
 			if(arg == "--equal-basal-cost") options.equal_basal_cost = true;
@@ -192,6 +196,7 @@ namespace
 				if(++i >= argc) throw std::invalid_argument("--toxic-probability requires a value");
 				options.toxic_probability = parse_probability(argv[i]);
 			}
+			else if(arg == "--thrust-cost") options.thrust_cost = true;
 			else if(arg == "--swim-cost") options.swim_cost = true;
 			else if(arg == "--max-food")
 			{
@@ -235,6 +240,14 @@ namespace
 				if(++i >= argc) throw std::invalid_argument("--food-lifetime requires a value");
 				options.food_lifetime = parse_size_allow_zero(argv[i], "food lifetime");
 			}
+			else if(arg == "--predator-basal-cost" || arg == "--predator-endurance" || arg == "--shared-endurance")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing predator physiology value");
+				const float value = parse_nonnegative_float(argv[i], "predator physiology");
+				if(arg == "--predator-basal-cost") options.predator_basal_cost = value;
+				else if(arg == "--shared-endurance") options.shared_endurance = value;
+				else options.predator_endurance = value;
+			}
 			else if(arg == "--predator-movement-multiplier")
 			{
 				if(++i >= argc) throw std::invalid_argument("Missing predator movement multiplier");
@@ -252,6 +265,15 @@ namespace
 			}
 			else if(arg == "--legacy-feeder-birth") options.legacy_feeder_birth = true;
 			else if(arg == "--legacy-predator-birth") options.legacy_birth = true;
+			else if(arg == "--bite-alerts") options.bite_alerts = true;
+			else if(arg == "--incremental-opponent") options.incremental_opponent = true;
+			else if(arg == "--feeder-window" || arg == "--predator-window")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing opponent window");
+				const auto ticks = parse_size(argv[i], "opponent window");
+				if(arg == "--feeder-window") options.feeder_window = ticks;
+				else options.predator_window = ticks;
+			}
 			else if(arg == "--intake-capacity")
 			{
 				if(++i >= argc) throw std::invalid_argument("Missing intake capacity");
@@ -261,6 +283,12 @@ namespace
 			{
 				if(++i >= argc) throw std::invalid_argument("Missing hit gain");
 				options.hit_gain = parse_nonnegative_float(argv[i], "hit gain");
+			}
+			else if(arg == "--history-interval")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing history interval");
+				options.history_interval = parse_size_allow_zero(argv[i], "history interval");
+				if(!options.history_interval) throw std::invalid_argument("History interval must be positive");
 			}
 			else if(arg == "--agent-log")
 			{
@@ -305,11 +333,16 @@ namespace
 		config.response_mutation = options.mutation;
 		if(options.legacy_feeder_birth) config.feeder_birth = Agent::BirthMode::LEGACY;
 		if(options.legacy_birth) config.predator_birth = Agent::BirthMode::LEGACY;
+		config.bite_alerts = options.bite_alerts;
+		config.incremental_opponent = options.incremental_opponent;
+		config.feeder_window = options.feeder_window;
+		config.predator_window = options.predator_window;
 		config.intake_capacity = options.intake_capacity;
 		config.predator_hit_gain = options.hit_gain;
 		config.voxels = options.voxels;
 		config.max_food = options.max_food;
-		config.swim_cost = options.swim_cost;
+		config.thrust_cost = options.thrust_cost;
+		config.swim_cost = options.swim_cost && !options.thrust_cost;
 		config.plant_warmup_ticks = options.plant_warmup;
 		config.seed = options.seed;
 		if(options.one_step_credit) config.energy_trace_decay = 0.0f;
@@ -336,11 +369,14 @@ namespace
 		config.feeder_group_max_energy_saving = options.thermoregulation ? 0.15f : 0.0f;
 		config.predator_spawn_probability = options.predator_share;
 		config.toxic_vegetation_probability = options.toxic_probability;
-		if(options.equal_basal_cost) config.predator_basal_cost = 0.02f;
+		config.predator_basal_cost = options.equal_basal_cost ? 0.02f : options.predator_basal_cost;
+		config.predator_endurance = options.predator_endurance;
+		config.shared_endurance = options.shared_endurance;
 		if(options.flat_metabolism) config.energy_per_extra_neuron = 0.0f;
 		config.movement_energy_cost_per_unit = options.propulsion_cost;
 		config.predator_movement_multiplier = options.predator_movement_multiplier;
 		config.food_lifetime_ticks = options.food_lifetime;
+		config.telemetry_interval_ticks = options.history_interval;
 		config.telemetry_path = options.telemetry_path;
 		Simulation sim(options.agents, options.food, options.world, config);
 		if(!options.agent_log.empty() && !sim.start_agent_history(options.agent_log))

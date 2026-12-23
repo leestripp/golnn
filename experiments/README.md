@@ -2,6 +2,21 @@
 
 [Simulation guide](../Readme.md) · [Model reference](../docs/model.md) · [Open questions](../plan.md)
 
+## Current teacher-free voxel tank
+
+Start with [two recoveries and the exact replay command](recovery/README.md). The historical studies below use different mechanics. Keep their results separate.
+
+| Study | What it measures |
+|---|---|
+| [Shared endurance](endurance/README.md) | Equal and 1.25× predator prices, plus the earlier high-cost comparison |
+| [Opponent credit](opponent-credit/README.md) | Inherited weights, timing and unfinished updates |
+| [Steering windows](escape-window/README.md) | Three shared window lengths and a feeder-only diagnostic |
+| [Bite alerts](bite-alert/README.md) | Alerts and incremental learning tested independently and together |
+| [Overeating](overeating/README.md) | Costs of recent intake beyond capacity |
+| [Starting share](starting-share/README.md) | Two, five and ten predators per 100 founders |
+| [Plant supply and swimming](swim-food/README.md) | Growth, nutrients, food capacity and speed-based energy cost |
+| [Rejected cooldown](attack-recovery/README.md) | Archived forced delay, removed from the simulation |
+
 ## Choose the evidence for the question
 
 | Question | Record | Scope |
@@ -48,7 +63,7 @@ out=$(mktemp -d build/diagnostic.XXXXXX)
     --reverse-after 1000 --no-observation --telemetry "$out/individual.csv"
 ```
 
-The benchmark adds one warmup tick before timing. A reversal after 1,000 complete ticks first affects tick 1,001. Single-tier benchmark telemetry starts at the first interval and normally samples every 100 ticks. Use one sample per telemetry path because each sample opens the file afresh. GUI history adds tick zero, configuration fields and a final row on normal close.
+The benchmark adds one warmup tick before timing. A reversal after 1,000 complete ticks first affects tick 1,001. Single-tier benchmark telemetry starts at the first interval and normally samples every 100 ticks. The benchmark accepts `--history-interval 1` for detailed credit audits. This produces much larger logs. Use one sample per telemetry path because each sample opens the file afresh. GUI history adds tick zero, configuration fields and a final row on normal close.
 
 To investigate the stock seed headlessly, use `./build/golnn_bench 10393 100 50 100 --workers 12 --seed 1073256351`. The benchmark prints the final counters even when tick 10,394 falls between telemetry rows. GUI camera movement has no simulation effect. Manually adding food or agents and changing settings create a different experiment.
 
@@ -89,7 +104,7 @@ For interval counts, subtract the earlier cumulative counter from the later one.
 | Population balance | Starting agents plus births minus deaths, plus any manual spawns |
 | Grouping | `grouped_feeder_fraction` measures feeders with another feeder within the group radius. In interval CSVs `grouped_feeders` is a count. The benchmark summary uses that name for the fraction. |
 | Autonomy | Population mean of the state handover variable. Feeder motor supervision continues. |
-| Predation | `predation_events` includes feeder attacks and cannibalism. `meat_eaten` is separate. |
+| Predation | `predation_events` counts feeder attacks. Historical runs may also include cannibalism. `meat_eaten` is separate. |
 | Predator turning | Lifetime mean in radians per tick in telemetry, degrees per tick in the GUI and benchmark summary |
 
 Population-wide acceptance can change when different individuals survive, reproduce or encounter different plants. Clustering can reflect density or patch placement. A causal learning claim needs controls appropriate to the specific mechanism.

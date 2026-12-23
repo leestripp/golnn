@@ -1,5 +1,23 @@
 # GameOfLifeNN research plan
 
+## Current baseline
+
+- [x] Archive [two teacher-free recoveries](experiments/recovery/README.md) under shared fatigue. Both reached 31 feeders and 609 predators at sampled lows. The surviving brain tiers differed.
+- [ ] Keep settings fixed for confirmation. Preselect unseen seeds, a common endpoint and recovery criteria. Retain extinctions. Compare equal pricing against a 25% predator premium separately from learning changes.
+
+## Shared endurance
+
+- [x] [Audit predator movement costs](experiments/endurance/README.md), then price active thrust for both species with shared fatigue and a 25% predator premium. Keep prior swimming controls. Attack deaths declined in two of three matched pairs.
+- [ ] Measure how often a feeder breaks contact with the same pursuer and how long before it is caught again.
+## Opponent learning timing
+
+- [x] [Audit pursuit and escape credit](experiments/opponent-credit/README.md) by replaying three controls with individual histories every tick. Separate inheritance from within-life weight changes and count unfinished windows at death.
+- [x] Test [incremental opponent credit and one-tick bite alerts](experiments/bite-alert/README.md) separately and together. Combined hit rates rose in all three seeds. Keep negative results and independent controls.
+- [ ] Measure responses after nearby bites separately from hearing one's own attack. Compare with matched encounters at fixed predator policies.
+
+- [x] Run [12 matched window tests](experiments/escape-window/README.md). Shared shorter windows lowered hits but did not consistently improve avoidance. Keep 60 ticks.
+- [ ] Separate exploration duration from credit timing. Measure first-contact separation and damage with common starting poses and frozen opponent policies.
+
 ## Overeating and energy accounting
 
 - [x] Compare [recent intake penalties](experiments/overeating/README.md) across both species. Age and breeding remain unchanged.
@@ -18,7 +36,7 @@
 
 ## Predator energetics
 
-- [x] Run the [movement cost pilot](experiments/predator-movement/README.md) with unchanged speed limits. Compare births, travel and exposure-adjusted hits. The 4× birth reduction prediction failed. Keep 1× as the default.
+- [x] Run the [movement cost pilot](experiments/predator-movement/README.md) with unchanged speed limits. Compare births, travel and exposure-adjusted hits. The 4× birth reduction prediction failed. Keep 1× for that historical control.
 - [x] Implement unit-mass swimming costs with kinetic energy and cubic cruise power. Preserve flat controls and record actual spending.
 - [x] Raise legacy adaptive supply to two beneficial plants per feeder. Keep voxel growth local, increase tank capacity to 2,000 and growth to .044.
 - [x] Run the [paired supply and propulsion pilot](experiments/swim-food/README.md). Check intake per feeder tick and attacks per predator tick. All three supply pairs had more beneficial bites per feeder tick. Swimming alone increased hit rates in all three. Keep digestion separate.
@@ -39,7 +57,7 @@
 - [x] Test accounting, reserve limits, learning and newborn state. Run the [matched teacher-free comparison](experiments/feeder-birth/README.md) with predator settings fixed. Track births and 100-tick parent and child survival. Births declined in all three pairs. Survival benefit remains uncertain.
 - [x] Launch a fresh teacher-free voxel observation (seed 4211582796) with both species using surplus funding and separate population and individual histories.
 
-## Predator reproduction and feeding — current priority
+## Predator reproduction and feeding
 
 - [x] Replace automatic predator splitting at 130 with a surplus-funded birth. Keep 150 founder energy, 195 adult reserve, 65 newborn energy and existing feeder reproduction. Only surplus funds one offspring at a time. Respect the cap, discard excess with the existing penalty, clear the newborn reserve and exclude transfers from learning. Preserve legacy splitting as a control.
 - [x] Verify conservation at birth, learning credit, fullness, cap handling, inherited weights, fixed feeder damage and reduced intake including zero. Log birth mode, hit intake, meat intake and offspring reserves.
@@ -60,7 +78,7 @@ Build an opt-in voxel tank alongside the v0.11 adaptive and fixed controls. Keep
 7. [ ] **Ecology study.** Before running, freeze revision, seeds, duration, capacity, settings, baseline and criteria. First measure plant-only turnover and drift, then feeders alone, then both species. Vary nutrient supply, starting plants and resolution separately. Record time to extinction, variability, sustained biomass, spatial access and cap saturation. Reserve unseen seeds for confirmation. Report failures. Do not select rules to force survival.
 8. [ ] **Later experiments.** Evaluate full plant lifecycles, seasonal temperature, currents, oxygen and plant species independently. Add neutral local sensors only after validating the environment. Keep digestion and encounter energy accounting as separate studies.
 
-See the [v0.11.0 handoff](HANDOFF.md) for the latest observation and reproduction commands.
+See the [current handoff](HANDOFF.md) for the latest observation and reproduction commands.
 
 - [ ] Audit last-hit transfers against remaining prey energy and measure escape after contact.
 - [x] Count beneficial plants for adaptive and emergency regrowth, then increase predator basal cost to 0.03. [Paired pilot](experiments/food-metabolism/README.md) showed higher intake but no average predator reduction at tick 1,200.
@@ -79,7 +97,7 @@ Keep the current [model](docs/model.md) as the reference. Use sensory informatio
 
 - [x] Phase 1. Give each species a signed, energy-trained response to the nearest visible member of the other species. Combine it with existing motor signals before physics. Compare actual movement against matched exploration and distinguish feeder attacks from cannibalism. The [four-seed pilot](experiments/opponent-motion/README.md) found opposite signed movement in all four worlds. Predator numbers rose sharply and cannibalism dominated hits.
 - [ ] Measure escape after first contact and longer-term coexistence separately from movement direction.
-- [ ] Phase 2. Test a separate response to visible meat in predators, with no pursuit target.
+- [x] Retire the planned meat response study. Deaths recycle minerals directly.
 - [ ] Phase 3. Test neighbour and sound responses independently. Keep observations separate from rewards.
 - [ ] Phase 4. Test learned modulation by hunger with no prescribed risk or feeding rules.
 
