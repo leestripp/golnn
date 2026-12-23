@@ -61,14 +61,16 @@ Defaults are defined in [SimulationConfig.h](../GameOfLifeNN/src/SimulationConfi
 | Quantity | Feeders | Predators |
 |---|---:|---:|
 | Starting energy | 100 | 150 |
-| Reproduction threshold | 110 | 130 |
+| Reproduction requirement | 55 committed offspring energy | 65 committed offspring energy |
 | Healthy reserve | 165 | 195 |
 | Basal cost per tick | 0.02 before group savings | 0.03 |
-| Propulsion cost per accepted unit | 0.02 | 0.02 |
+| Flat propulsion cost per accepted unit | 0.02 | 0.02 |
 
-Hunger is the fractional shortfall from healthy reserve, clamped to [0, 1]. Excess intake is discarded and costs 25% of the excess. Nearby feeders within three units reduce body metabolic loss with distance-weighted contributions, up to 15% across six full-strength neighbours. There is no reward for staying near friends.
+Hunger is the fractional shortfall from healthy reserve, clamped to [0, 1]. Intake left over after filling the available reserves is discarded and costs 25% of the excess. Nearby feeders within three units reduce body metabolic loss with distance-weighted contributions, up to 15% across six full-strength neighbours. There is no reward for staying near friends.
 
-Eligible parents split energy equally with a child when capacity permits. The parent’s learning calculation accounts for the transfer. Founding predators already exceed their reproduction threshold, so early predator births alone say little about hunting. Agents die at zero energy or when age exceeds 5,000 ticks. Dead feeders can leave meat within bounds, subject to the food cap.
+Both species fill adult reserves first, then commit surplus to one offspring. A founding feeder needs 120 additional energy plus upkeep to fund its first birth. A founding predator needs 110 plus upkeep. The bite predictor counts energy newly committed to offspring as part of the observed bite outcome. A full offspring reserve waits for an available population slot. Committed energy cannot pay metabolism and is lost on death. The newborn receives 55 for feeders or 65 for predators with an empty offspring reserve. The parent retains its adult energy. The previous-energy reference is reduced by the committed amount at deposit so learning sees the meal once. Spending those funds at birth makes no further reward adjustment. Adult hunger still depends only on adult energy.
+
+Use `--legacy-feeder-birth` or `GOLNN_FEEDER_BIRTH=legacy` for the original feeder split at 110. The benchmark flag `--legacy-predator-birth` or GUI `GOLNN_PREDATOR_BIRTH=legacy` restores the old equal split at 130, including immediate reproduction by founders. The default is `surplus`. Agents die at zero energy or when age exceeds 5,000 ticks. Deaths never spawn food. In voxel worlds both species return their remaining minerals to local organic matter for decomposition. Legacy worlds have no mineral pool.
 
 For autonomous state choices and sampled predator movement, the one-step reward is the energy change adjusted for offspring transfers, divided by 50 and clipped to [−1, 1]. Subtracting the running baseline and clipping again gives the advantage for REINFORCE. Independent random state exploration receives no policy credit. An agent removed before the next tick cannot perform that next update.
 
@@ -78,7 +80,7 @@ Traces survive optimizer updates, start empty on birth and clear when learning i
 
 ## Plants and learning from neighbours
 
-The GUI seeds 150 plants across the full cube at startup only. It splits space into equal-volume cells with one random plant per cell, independently of agent positions. Ordinary spawns have a 25% toxicity probability. The default 75% propagation attempt places new plants within one unit of an existing plant of the same type when possible. Every 30 ticks, adaptive regrowth requests the shortfall from one beneficial plant per feeder plus plants eaten since the last check. Ordinary spawns remain mixed and capped at 50 per check. When no beneficial plants remain and feeders are alive, emergency regrowth requests two beneficial plants immediately. Both paths respect the total food cap. The target is a replenishment goal, not a guaranteed supply. All food, including meat, spoils after 1,800 ticks. Zero disables spoilage. Runtime changes preserve ages.
+The GUI seeds 300 plants in voxel mode or 150 in the legacy environment across the full cube at startup only. It splits space into equal-volume cells with one random plant per cell, independently of agent positions. Ordinary spawns have a 25% toxicity probability. The default 75% propagation attempt places new plants within one unit of an existing plant of the same type when possible. Every 30 ticks, adaptive regrowth requests the shortfall from two beneficial plants per feeder in legacy adaptive mode plus plants eaten since the last check. Ordinary spawns remain mixed and capped at 50 per check. When no beneficial plants remain and feeders are alive, emergency regrowth requests two beneficial plants immediately. Both paths respect the total food cap. The target is a replenishment goal, not a guaranteed supply. All food, including meat, spoils after 1,800 ticks. Zero disables spoilage. Runtime changes preserve ages.
 
 A seeded permutation assigns two visual profiles, (0.85, 0.15) and (0.15, 0.85). Individual taste varies by up to 0.08 in opposite directions on the two channels. Odour loses contrast with distance and is rounded to tenths. The renderer shows nutritional outcomes to people. The feeder receives the traits. A reversal swaps their association with nutrition for existing and future plants without resetting learning.
 
@@ -88,7 +90,7 @@ A beneficial bite supplies 50 energy before reserve limits. A toxic bite removes
 
 A feeder can observe the last bite of each of the three nearest eligible feeders within 10 units. It must see the diner and see and smell the plant. It associates its own estimate of the odour with the measured energy change. The default social update uses 10% of the personal rate, distributed over the following 30 ticks. Observers receive no energy, private decisions or teacher targets. Only the food predictor receives this direct update. The motor network sees its centred estimates for the current visual and odour profiles. A separate 30-tick memory supplies the nearest eligible diner’s bite location relative to the observer and the signed energy change. The offset rotates into the observer’s frame and fades alongside the outcome. A new sighting replaces the remembered site. No direction, throttle or reward is prescribed. This uses measured energy change as a proxy for visible condition. Earlier v5 runs have a different input shape, so matching seeds alone cannot reproduce their initial weights or world. Children inherit its weights without pending traces.
 
-Predators automatically interact in order of priority with a feeder, then meat. Predators cannot feed on each other. A hit debits prey by 5 energy and supplies 5 before reserve limits. Meat supplies 50. The predation counter counts hits on feeders. A hit need not kill its target.
+Predators automatically interact in order of priority with a feeder, then meat. Predators cannot feed on each other. A hit debits prey by 5 energy and supplies 5 by default before reserve limits. Set `--hit-gain` or `GOLNN_HIT_GAIN` from 0 to 5 to change the predator's gross intake independently. Even zero allows contact attacks. Minerals are tracked separately and still transfer. The final hit can debit more than remaining prey energy. This is a diagnostic comparison, not a closed caloric budget. Explicitly supplied meat still provides 50 in isolated tests. The predation counter counts hits on feeders. A hit need not kill its target.
 
 ## Visual steering in autonomous feeders
 
@@ -105,3 +107,122 @@ With teachers off, both species can learn an additional signed scalar on the nea
 The first sighting opens a 60-action window using the same normalized energy return and update as plant steering. No opponent bias is applied after losing sight, but the window finishes to include delayed outcomes. Other energy changes during those ticks can affect the estimate. Only the learned scalar passes to offspring. A negative weight favours moving away. Actual motion also depends on other inputs, exploration and momentum.
 
 CSV fields ending in `_opponent_weight` average current weights over each living species. Divide cumulative `_projected_distance` by `_sightings` for signed displacement per visible tick, or difference both counters before dividing for a time interval. This measures the animal’s own travel along the initial sight line. A positive value means toward the other animal. It does not include the other animal’s movement. `feeder_attacks` counts hits on feeders and `cannibal_attacks` remains zero for compatibility with older histories.
+
+## Individual histories
+
+The GUI opens a companion `.agents.csv` alongside each new population CSV.
+Headless runs opt in with `--agent-log NEW_PATH` for a single sample.
+IDs are unique within one run and survive storage compaction. The records
+never enter perception, reward, mutation, RNG or simulation checksums.
+
+- `founder` marks tick zero. `spawn` marks manually introduced agents and
+  `birth` records the newborn's parent ID, generation, tier and inherited
+  opponent weight. Parent zero denotes no simulated parent.
+- `sample` records living agents at the population interval and at a final
+  partial interval on normal shutdown. A newborn may also have a sample at
+  its birth tick. Use the last row per ID for lifetime totals.
+- Terminal events are `attack`, `plant`, `energy` (other reserve depletion)
+  and `age` (lifespan exceeded). These describe the final step only.
+- Positions are world units. dx, dy and dz are accepted displacement on the
+  recorded tick. Difference cumulative travel to measure activity over an
+  interval. Sightings count visible ticks. Divide cumulative projected travel
+  by sightings to measure movement along the opponent bearing.
+- Hits count attacks delivered by predators or received by feeders. Meals
+  count meat for predators and plants for feeders. First sight and first
+  and last hit use absolute tick numbers with zero meaning no event yet.
+  Weight is the signed opponent response without exploration noise.
+  Initial weight captures inheritance. Neither column measures the whole
+  neural policy. No individual learning can be inferred from a first hit alone.
+
+## Optional mutation of inherited responses
+
+Both recurrent networks retain their existing 2% mutation chance and ±0.01
+range. Additional mutation applies only at birth. Use GUI environment variable
+`GOLNN_RESPONSE_MUTATION` or benchmark flag `--response-mutation` with
+`baseline` (default, copy responses exactly), `standard` (2%, ±0.01)
+or `broad` (10%, ±0.05). The probability is per weight. An independent
+stream seeded from the child's seed draws symmetric uniform changes.
+Selected weights are clipped to [−1, 1]. Both species mutate the opponent
+response. Only feeders mutate both plant acceptance and both plant motion
+weights. Brain tiers, parent weights and learning rules are unchanged.
+See the [matched pilot](../experiments/mutation/README.md).
+
+
+### Reproduction telemetry
+
+Population CSV fields `feeder_birth`, `predator_birth` and `predator_hit_gain` identify the mechanics.
+`hit_intake` and `meat_intake` are cumulative gross inputs before losses.
+`offspring_reserve` is the current total committed by all living agents.
+The individual history field of the same name records each animal's balance.
+
+## Agent contacts
+
+All species share radius 0.45. Set `GOLNN_AGENT_RADIUS` in the GUI or
+`--agent-radius` in the benchmark. Zero restores point agents. Use a radius
+below 0.5 to keep separated bodies within the existing strict one-unit
+attack radius. The spheres are physics proxies. The renderer is unchanged.
+
+After parallel motion and before charging movement or resolving meals, a
+serial solver queries a separate local grid. The first pass checks swept
+relative paths, including fast head-on crossings. It splits corrections
+equally along the contact normal, preserving tangential displacement. At
+walls the unblocked body takes up the remaining correction. Wall bounds
+still apply to centres. Corrected transforms feed the movement network,
+movement costs, contact queries and travel metrics. Spawn overlaps are
+resolved before the next sensing phase without creating initial momentum.
+
+The solver allows at most six passes per phase. Dense piles and worlds
+too small to fit their inhabitants can retain overlap. The CSV counter
+`contact_corrections` counts position corrections including repeat passes
+and spawn adjustments. It is not a count of unique encounters. No extra
+reward, damage, recovery timer, attack limit or species preference is added.
+
+### Predator movement cost experiments
+
+In the flat control both species pay 0.02 per unit of accepted displacement.
+The headless flag `--predator-movement-multiplier FACTOR` and GUI variable
+`GOLNN_PREDATOR_MOVEMENT_MULTIPLIER` scale only the predator's rate.
+Use finite nonnegative values. The default factor is 1. It does not alter
+speed, acceleration, drag, collision physics, feeding or the basal rate.
+Both rates are recorded via `movement_energy_cost_per_unit` and
+`predator_movement_multiplier`. This is a linear distance charge. It does
+not separate active thrust from coasting or displacement caused by contact.
+
+Voxel GUI runs enable swimming costs by default. Benchmark runs opt in
+with `--swim-cost`. For previous speed u and current speed v, charge the
+same rate and species multiplier times
+`max(0, (v² − u²)/2 + 0.05 v³) / 0.0125` per tick. Use the smaller of
+wall-clamped speed and final displacement so a push cannot increase
+this tick's bill. Mass is one for both species. At 0.5 units/tick the
+steady charge matches flat propulsion. Default passive deceleration
+covers resistance. This is a speed-based estimate, with no separate
+turning penalty. The original linear drag integrator is unchanged.
+Agent logs report cumulative propulsion energy in `propulsion`.
+
+### Autonomous motor credit audit
+
+Individual logs count eligible movement policy updates in `motor_credits`.
+`positive_credits` counts updates with positive advantage. The cumulative
+`positive_advantage` and `negative_advantage` fields sum the respective
+signed advantages after baseline subtraction and clipping, before the
+common learning rate. Use the latest row per life, including deaths.
+These measure the scalar signal, not gradient magnitude or the separate
+60-tick directional learner. A fatal contact can end a life before the
+next tick credits the action.
+
+With teachers off, seed 3292227156 reproduced all shared history fields
+through tick 1500. Per 1000 movement credits, feeders accumulated +5.44
+and −6.05 versus predators +7.63 and −5.66. At tick 1000 the cumulative
+positive figures were 6.93 and 4.32 respectively. This is one trajectory.
+
+### Recent intake penalty
+
+Voxel GUI runs track 100 units of recent intake per animal. Use
+`GOLNN_INTAKE_CAPACITY` or benchmark `--intake-capacity` to adjust.
+Zero disables this layer and remains the headless default. Load falls by
+one per tick. Positive intake from plants, attacks and meat fills remaining
+space. Overflow is discarded and costs 25% of its energy. The portion that
+fits enters the existing reserve calculation immediately. Toxic bites
+retain their direct penalty. Birth leaves the parent's load intact and
+newborns start empty. The individual log records current `intake_load`
+and cumulative `overload_cost`. Attack eligibility is unchanged.

@@ -24,6 +24,7 @@ class Agent
 {
 public:
 	// Define agent types
+	enum class BirthMode { SURPLUS, LEGACY };
 	enum class AgentType {
 		FEEDER,
 		PREDATOR
@@ -47,7 +48,8 @@ public:
 	bool prepare_update(const Simulation& world);
 	void train_movement();
 	void clear_policy_credit();
-	void finish_update(const Simulation& world);
+	void finish_update(const Simulation& world, bool defer_cost = false);
+	void settle_motion(const Simulation& world);
 	bool movement_pending() const { return m_movement_pending; }
 	bool has_movement_teacher_target() const { return m_teachers_enabled && m_type == AgentType::FEEDER; }
 	BrainTier brain_tier() const { return m_brain_tier; }
@@ -59,8 +61,10 @@ public:
 	bool isDead() const;
 	float satiation_energy() const;
 	float hunger() const;
-	// Positive food energy beyond healthy reserve is wasted and penalized.
-	void consume_food_energy(float amount);
+	// Intake load is separate from usable energy and reproductive savings.
+	float intake_load() const { return m_intake_load; }
+	void consume_food_energy(float amount, BirthMode birth = BirthMode::SURPLUS, float capacity = 0);
+	float offspring_reserve() const { return m_offspring_reserve; }
 	FoodPolicy food_policy;
 	bool opponent_visible() const { return m_opponent_visible; }
 	float opponent_weight() const { return m_opponent_motion.weights().x; }
@@ -68,8 +72,8 @@ public:
 	void remember_meal(glm::vec3 position, float outcome);
 	bool accepts_plant(glm::vec2 taste);
 	bool sees(glm::vec3 offset) const;
-	bool canReproduce() const;
-	Agent reproduce();
+	bool canReproduce(BirthMode birth = BirthMode::SURPLUS) const;
+	Agent reproduce(ResponseMutation mode = ResponseMutation::BASELINE, BirthMode birth = BirthMode::SURPLUS);
 	// Isolated trials only. Credit the final action and restart without mutation.
 	void restart_trial(const Simulation& world, const glm::mat4& start, std::uint32_t seed);
 	
@@ -82,8 +86,28 @@ public:
 	glm::mat4 m_transform;
 	glm::mat4 m_prev_transform;
 	glm::vec3 m_angular_velocity{0.0f}; // Body-local radians per tick
+	float m_precontact_speed = 0;
 	glm::vec3 m_velocity{0.0f}; // Last accepted world-space movement / MAX_SPEED
+	// Observational only. No policy input, inherited credit or RNG draws.
+	struct LifeRecord
+	{
+		std::size_t id = 0, parent = 0, generation = 0, birth = 0;
+		std::size_t sightings = 0, first_sight = 0, first_hit = 0, hits = 0;
+		std::size_t last_hit = 0, meals = 0, children = 0;
+		std::size_t motor_credits = 0, positive_credits = 0;
+		double positive_advantage = 0, negative_advantage = 0;
+		double overload_cost = 0;
+		double projected = 0, travel = 0, propulsion = 0;
+		float initial_weight = 0;
+		float opponent_delta = 0, plant_delta = 0;
+		int changed_weights = 0;
+		glm::vec3 displacement{0};
+		const char* cause = "energy";
+	};
+	LifeRecord m_life;
+	bool past_lifespan() const { return m_age > MAX_AGE; }
 	float m_energy;
+	double m_minerals = 1; // Separate from usable energy. Split at birth.
 	int m_age;
 	State m_state;	 // The current state of the agent
 	float m_autonomy = 0.0f; // 0 = teacher-selected, 1 = network-selected
@@ -148,6 +172,8 @@ private:
 	glm::vec3 m_base_color;	  // Base color determined by agent type
 	std::size_t m_extra_neurons = 0;
 	float m_energy_trend = 0.0f; // Smoothed energy delta, normalized in perception
+	float m_intake_load = 0;
+	float m_offspring_reserve = 0;
 	float m_previous_tick_energy = 0.0f;
 	float m_learning_rate;	 // Each agent has its own learning rate
 	std::mt19937 m_rng; // Per-agent stream: safe for parallel updates and reproduction
@@ -189,6 +215,10 @@ private:
 	
 	static constexpr float FEEDER_ENERGY_TO_REPRODUCE = 110.0f;
 	static constexpr float PREDATOR_ENERGY_TO_REPRODUCE = 130.0f;
+	float newborn_energy() const
+	{
+		return (m_type == AgentType::PREDATOR ? PREDATOR_ENERGY_TO_REPRODUCE : FEEDER_ENERGY_TO_REPRODUCE) / 2;
+	}
 	static constexpr float SATIATION_RESERVE_MULTIPLIER = 1.5f;
 	static constexpr float OVEREATING_EXCESS_PENALTY = 0.25f;
 	

@@ -7,6 +7,17 @@
 
 namespace linear_motion
 {
+	// Unit mass, one tick, speed limit one. Price positive kinetic work
+	// plus quadratic resistance times distance. Normalize at half speed
+	// so cruise costs match the flat rate there. No braking refunds.
+	inline float swim_units(float previous, float speed)
+	{
+		constexpr float resistance = 0.05f;
+		const float kinetic = 0.5f * (speed * speed - previous * previous);
+		return std::max(0.0f, kinetic + resistance * speed * speed * speed)
+			/ (resistance * 0.25f);
+	}
+
 	// Work in world axes so a turn cannot rotate existing momentum instantly.
 	// A full throttle request produces maximum thrust. Drag acts on the last
 	// accepted velocity. Limit the combined change, including during braking.

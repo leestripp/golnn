@@ -16,11 +16,22 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	m_predator_grid(world_size, SPATIAL_CELL_SIZE),
 	m_vegetable_grid(world_size, SPATIAL_CELL_SIZE),
 	m_meat_grid(world_size, SPATIAL_CELL_SIZE),
+	m_contact_grid(world_size, std::max(4.0f, world_size / 32.0f)),
 	m_food_spawn_timer(0),
 	m_config(std::move(config)),
+	m_voxels(m_config.voxels, world_size, m_config.seed),
 	m_rng(m_config.seed),
 	m_plant_rng(m_config.seed ^ 0x91ac743bu)
 {
+	if(!(m_config.predator_movement_multiplier >= 0) ||
+		!std::isfinite(m_config.movement_energy_cost_per_unit * m_config.predator_movement_multiplier))
+		throw std::invalid_argument("Invalid movement energy cost");
+	if(!(m_config.agent_radius >= 0 && m_config.agent_radius < 0.5f))
+		throw std::invalid_argument("Agent radius must be in [0, 0.5) to preserve contact feeding");
+	if(!(m_config.intake_capacity >= 0 && std::isfinite(m_config.intake_capacity)))
+		throw std::invalid_argument("Intake capacity must be finite and nonnegative");
+	if(!(m_config.predator_hit_gain >= 0 && m_config.predator_hit_gain <= PREDATION_DAMAGE))
+		throw std::invalid_argument("Predator hit gain must be between 0 and 5");
 	const std::size_t hardware_workers = std::max(1u, std::thread::hardware_concurrency());
 	const std::size_t workers = m_config.worker_count == 0 ? hardware_workers : m_config.worker_count;
 	m_thread_pool = std::make_unique<ThreadPool>(workers);
@@ -39,9 +50,18 @@ Simulation::Simulation(size_t initial_agents, size_t initial_food, float world_s
 	spawn_initial_agents(initial_agents);
 	spawn_food(initial_food, m_config.spread_initial_food ? 1.0f : 0.8f,
 		FoodType::VEGETABLE, true, m_config.spread_initial_food);
+	m_initial_plants = m_food.size();
+	// Preserve founder RNG order, but only the environment experiences prehistory.
+	if(m_config.plant_warmup_ticks > 3600 || (m_config.plant_warmup_ticks && !m_voxels.active()))
+		throw std::invalid_argument("Plant warmup requires voxels and at most 3600 ticks");
+	for(std::size_t tick = 0; tick < m_config.plant_warmup_ticks; ++tick)
+	{
+		update_food_decay();
+		update_food_regrowth();
+	}
 	rebuild_spatial_grids();
 	publish_render_snapshot();
-	if(m_config.mixed_brains) write_telemetry(true);
+	if(m_config.mixed_brains || m_voxels.active()) write_telemetry(true);
 }
 
 
@@ -59,6 +79,11 @@ void Simulation::tick() {
 	update_food_decay();
 	update_food_regrowth();
 	
+	// Resolve spawn overlaps before sensing. Position correction alone should
+	// not add velocity or charge an animal for its initial placement.
+	if(m_new_bodies && m_config.agent_radius > 0) resolve_contacts(false);
+	m_new_bodies = false;
+
 	// Rebuild the spatial indices for this tick (O(n)). All proximity queries
 	// in perceive()/handle_agent_interactions() hit these instead of O(n) scans.
 	rebuild_spatial_grids();
@@ -72,13 +97,22 @@ void Simulation::tick() {
 	});
 	train_movement_brains();
 	m_thread_pool->parallel_for(agent_count, grain_size, [&](const std::size_t begin, const std::size_t end) {
-		for(std::size_t i = begin; i < end; ++i) m_agents[i].finish_update(*this);
+		for(std::size_t i = begin; i < end; ++i) m_agents[i].finish_update(*this, true);
 	});
+
+	if(m_config.agent_radius > 0) resolve_contacts(true);
+	for(auto& agent : m_agents) agent.settle_motion(*this);
 
 	// Accumulate a lifetime movement metric so final CSVs retain useful action
 	// diagnostics even when predators later become extinct.
-	for(const Agent& agent : m_agents)
+	for(Agent& agent : m_agents)
 	{
+		if(m_agent_log)
+		{
+			auto& life = agent.m_life;
+			life.displacement = glm::vec3(agent.m_transform[3] - sensed_agent_transform(static_cast<std::size_t>(&agent - m_agents.data()))[3]);
+			life.travel += glm::length(life.displacement);
+		}
 		if(agent.isDead()) continue;
 		if(agent.opponent_visible())
 		{
@@ -87,8 +121,14 @@ void Simulation::tick() {
 			const glm::vec3 bearing(x[j], x[j+1], x[j+2]);
 			auto& motion = agent.m_type == Agent::AgentType::FEEDER ? m_feeder_motion : m_predator_motion;
 			++motion.sightings;
-			motion.projected_distance += glm::dot(bearing,
-				glm::vec3(agent.m_transform[3] - agent.m_prev_transform[3]));
+			const float progress = glm::dot(bearing, glm::vec3(agent.m_transform[3] - agent.m_prev_transform[3]));
+			motion.projected_distance += progress;
+			if(m_agent_log)
+			{
+				auto& life = agent.m_life;
+				if(!life.sightings++) life.first_sight = m_tick_count+1;
+				life.projected += progress;
+			}
 		}
 		if(agent.m_type != Agent::AgentType::PREDATOR) continue;
 		const glm::vec3 previous_forward = glm::normalize(glm::vec3(agent.m_prev_transform[2]));
@@ -117,10 +157,103 @@ void Simulation::tick() {
 
 	// 4. Publish ecology telemetry and the latest immutable render snapshot.
 	++m_tick_count;
+	if(m_agent_log && m_tick_count % std::max<std::size_t>(1, m_config.telemetry_interval_ticks) == 0)
+		sample_agents();
 	publish_render_snapshot();
 	write_telemetry();
 }
 
+
+// Equal-mass, frictionless contacts. Visit each unordered pair once per pass.
+// The first movement pass sweeps from the frozen starting poses. Later
+// passes repair overlaps caused by neighbours or walls in crowded groups.
+void Simulation::resolve_contacts(bool swept)
+{
+	if(m_agents.size() < 2) return;
+	const float diameter = 2 * m_config.agent_radius;
+	const float half = m_world_size * 0.5f;
+	constexpr float tolerance = 1e-5f;
+	for(int pass = 0; pass < 6; ++pass)
+	{
+		const bool sweep = swept && pass == 0;
+		m_contact_grid.clear();
+		float longest = 0;
+		for(std::size_t i = 0; i < m_agents.size(); ++i)
+		{
+			const auto& a = m_agents[i];
+			if(a.isDead()) continue;
+			const glm::vec3 pos = a.m_transform[3];
+			const glm::vec3 start = sweep ? glm::vec3(m_agent_transform_snapshot[i][3]) : pos;
+			m_contact_grid.insert(start, i);
+			if(sweep) longest = std::max(longest, glm::distance(start, pos));
+		}
+		bool moved = false;
+		const float range = diameter + 2 * longest;
+		for(std::size_t i = 0; i < m_agents.size(); ++i)
+		{
+			auto& a = m_agents[i];
+			if(a.isDead()) continue;
+			const glm::vec3 start = sweep ? m_agent_transform_snapshot[i][3] : a.m_transform[3];
+			m_contact_grid.visit(start, range, [&](std::size_t j) {
+				if(j <= i) return;
+				auto& b = m_agents[j];
+				const glm::vec3 p = a.m_transform[3], q = b.m_transform[3];
+				const glm::vec3 end = q - p;
+				glm::vec3 normal = end;
+				if(sweep)
+				{
+					const glm::vec3 initial = glm::vec3(m_agent_transform_snapshot[j][3]) - start;
+					const glm::vec3 step = end - initial;
+					const float approach = -glm::dot(initial, step);
+					const float gap = glm::length2(initial) - diameter*diameter;
+					if(gap >= -tolerance && approach > 0)
+					{
+						// First intersection of the relative trajectory with the
+						// contact sphere. Remove only inward normal displacement.
+						const float speed2 = glm::length2(step);
+						const float disc = approach*approach - speed2*std::max(0.f, gap);
+						if(disc <= 0) return;
+						const float t = std::max(0.f, gap) / (approach + std::sqrt(disc));
+						if(t >= 1) return;
+						normal = initial + step*t;
+					}
+					else if(glm::length2(end) >= diameter*diameter) return;
+				}
+				else if(glm::length2(end) >= diameter*diameter) return;
+
+				const float len = glm::length(normal);
+				if(len > 1e-7f) normal /= len;
+				else
+				{
+					// Coincident centres have no normal. Use a stable axis without RNG.
+					normal = glm::vec3(0);
+					normal[(i+j)%3] = 1;
+				}
+				const float depth = diameter - glm::dot(end, normal);
+				if(depth <= tolerance) return;
+				const glm::vec3 push = normal * (0.5f*depth);
+				const glm::vec3 left = glm::clamp(p-push, -half, half);
+				const glm::vec3 right = glm::clamp(q+push, -half, half);
+				// Transfer any blocked correction to the body with room to move.
+				const glm::vec3 pa = glm::clamp(left - (q+push-right), -half, half);
+				const glm::vec3 pb = glm::clamp(right + (left-(p-push)), -half, half);
+				if(pa == p && pb == q) return;
+				a.m_transform[3] = glm::vec4(pa,1);
+				b.m_transform[3] = glm::vec4(pb,1);
+				if(!swept)
+				{
+					a.m_prev_transform[3] += glm::vec4(pa-p,0);
+					b.m_prev_transform[3] += glm::vec4(pb-q,0);
+					a.m_brain.set_state(a.m_transform);
+					b.m_brain.set_state(b.m_transform);
+				}
+				++m_contact_corrections;
+				moved = true;
+			});
+		}
+		if(!moved) break;
+	}
+}
 
 void Simulation::rebuild_spatial_grids()
 {
@@ -276,22 +409,31 @@ void Simulation::handle_agent_interactions()
 					return;
 				}
 				const float before = feeder->m_energy;
+				const float committed = feeder->offspring_reserve();
 				if(m_food[i].m_food_type == FoodType::TOXIC_VEGETABLE)
 				{
 					feeder->m_energy -= m_config.toxic_vegetation_energy_penalty;
 					++m_total_toxic_vegetables_eaten;
 				}
-				else feeder->consume_food_energy(m_config.vegetation_energy_gain);
+				else feeder->consume_food_energy(m_config.vegetation_energy_gain, m_config.feeder_birth, m_config.intake_capacity);
 				// Use only the realized energy change, including excess costs.
 				if(m_config.energy_reward_learning)
 				{
-					const float outcome = std::clamp((feeder->m_energy - before)
+					// Stored energy is part of this bite, even when the adult is full.
+					const float stored = feeder->offspring_reserve() - committed;
+					const float outcome = std::clamp((feeder->m_energy - before + stored)
 						/ std::max(m_config.energy_reward_normalization, 1e-6f), -1.0f, 1.0f);
 					feeder->food_policy.taste(taste, outcome, m_config.energy_reward_learning_rate);
 					m_meals[static_cast<std::size_t>(feeder - m_agents.data())] = {i, outcome, true};
 				}
+				if(m_agent_log)
+				{
+					++feeder->m_life.meals;
+					if(feeder->isDead()) feeder->m_life.cause = "plant";
+				}
 				++m_total_vegetables_eaten;
-				++m_vegetables_eaten_since_balance;
+				if(m_voxels.active()) feeder->m_minerals += m_food[i].minerals;
+				else ++m_vegetables_eaten_since_balance;
 				food_eaten[i] = true;
 				m_sound_events.push_back({m_food[i].position, 0.5f});
 			}
@@ -324,8 +466,24 @@ void Simulation::handle_agent_interactions()
 		if (closest_feeder_prey) {
 			++m_total_predation_events;
 			++m_feeder_attacks;
-			predator->consume_food_energy(PREDATION_ENERGY_TRANSFER);
-			closest_feeder_prey->m_energy -= PREDATION_ENERGY_TRANSFER;
+			if(m_voxels.active())
+			{
+				const double transfer = closest_feeder_prey->m_minerals * 0.05;
+				closest_feeder_prey->m_minerals -= transfer;
+				predator->m_minerals += transfer;
+			}
+			predator->consume_food_energy(m_config.predator_hit_gain, m_config.predator_birth, m_config.intake_capacity);
+			closest_feeder_prey->m_energy -= PREDATION_DAMAGE;
+			if(m_agent_log)
+			{
+				for(auto* participant : {predator, closest_feeder_prey})
+				{
+					auto& life = participant->m_life;
+					if(!life.hits++) life.first_hit = m_tick_count+1;
+					life.last_hit = m_tick_count+1;
+				}
+				if(closest_feeder_prey->isDead()) closest_feeder_prey->m_life.cause = "attack";
+			}
 			m_sound_events.push_back({glm::vec3(closest_feeder_prey->m_transform[3]), 1.0f});
 			continue;
 		}
@@ -345,7 +503,9 @@ void Simulation::handle_agent_interactions()
 
 		if (closest_meat_index != -1) {
 			++m_total_meat_eaten;
-			predator->consume_food_energy(50.0f);
+			if(m_agent_log) ++predator->m_life.meals;
+			if(m_voxels.active()) predator->m_minerals += m_food[closest_meat_index].minerals;
+			predator->consume_food_energy(50.0f, m_config.predator_birth, m_config.intake_capacity);
 			food_eaten[closest_meat_index] = true;
 			m_sound_events.push_back({m_food[closest_meat_index].position, 0.5f});
 		}
@@ -361,7 +521,7 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 {
 	// Check for the "last agent dying" scenario BEFORE processing
 	// Keep headless benchmark stdout free of interactive diagnostics.
-	if(m_config.publish_render_snapshots && m_agents.size() == 1 && m_agents[0].isDead())
+	if(!m_voxels.active() && m_config.publish_render_snapshots && m_agents.size() == 1 && m_agents[0].isDead())
 	{
 		const Agent& last_agent = m_agents[0];
 		std::string agent_type_str = (last_agent.m_type == Agent::AgentType::PREDATOR) ? "Predator" : "Feeder";
@@ -404,26 +564,40 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 		if(agent.isDead())
 		{
 			++m_total_deaths;
-			if(m_food.size() < m_config.max_food && agent.m_type == Agent::AgentType::FEEDER)
-			{
-				glm::vec3 food_pos = glm::vec3(agent.m_transform[3]);
-				const float half_world_size = m_world_size / 2.0f;
-				food_pos.x = std::clamp(food_pos.x, -half_world_size, half_world_size);
-				food_pos.y = std::clamp(food_pos.y, -half_world_size, half_world_size);
-				food_pos.z = std::clamp(food_pos.z, -half_world_size, half_world_size);
-				m_food.push_back({FoodType::MEAT, food_pos});
-			}
+			if(m_agent_log) record_agent(agent, agent.past_lifespan() ? "age" : agent.m_life.cause, m_tick_count+1);
+			// Hits already transfer energy and minerals. Recycle only the
+			// remaining stock locally, regardless of species or food capacity.
+			if(m_voxels.active()) m_voxels.deposit(agent.m_transform[3], agent.m_minerals);
 			continue;
 		}
 
-		if(agent.canReproduce() && (m_agents.size() + m_offspring_scratch.size() < m_config.max_agents))
+		if(m_voxels.active() && (m_tick_count+1)%30 == 0)
 		{
-			auto& child = m_offspring_scratch.emplace_back(agent.reproduce());
+			const double waste = agent.m_minerals * 0.01;
+			agent.m_minerals -= waste;
+			m_voxels.deposit(agent.m_transform[3], waste);
+		}
+		const auto birth = agent.m_type == Agent::AgentType::FEEDER ? m_config.feeder_birth : m_config.predator_birth;
+		if(agent.canReproduce(birth) && (m_agents.size() + m_offspring_scratch.size() < m_config.max_agents))
+		{
+			auto& child = m_offspring_scratch.emplace_back(agent.reproduce(m_config.response_mutation, birth));
+			if(m_voxels.active()) child.m_minerals = (agent.m_minerals *= 0.5);
 			// Keep the first perception, velocity and movement pose consistent.
 			const glm::vec3 limit(m_world_size * 0.5f);
 			child.m_transform[3] = glm::vec4(glm::clamp(glm::vec3(child.m_transform[3]), -limit, limit), 1.0f);
 			child.m_prev_transform = child.m_transform;
 			child.m_brain.set_state(child.m_transform);
+			if(m_agent_log)
+			{
+				++agent.m_life.children;
+				auto& life = child.m_life;
+				life.id = m_next_id++;
+				life.parent = agent.m_life.id;
+				life.generation = agent.m_life.generation+1;
+				life.birth = m_tick_count+1;
+				life.initial_weight = child.opponent_weight();
+				record_agent(child, "birth", life.birth);
+			}
 		}
 		// Compact in place. Reserved capacity is retained even when no agent
 		// dies, avoiding a full vector replacement and needless pointer churn.
@@ -434,6 +608,7 @@ void Simulation::cleanup_dead_agents_and_spawn_offspring()
 	m_total_births += m_offspring_scratch.size();
 	if(!m_offspring_scratch.empty())
 	{
+		m_new_bodies = true;
 		m_agents.insert(m_agents.end(),
 			std::make_move_iterator(m_offspring_scratch.begin()),
 			std::make_move_iterator(m_offspring_scratch.end()));
@@ -590,9 +765,17 @@ void Simulation::spawn_agents_internal(size_t count)
 		// Keep single-tier RNG order unchanged for archived seed replays.
 		const Type type = m_config.mixed_brains ? assignments[i].first
 			: (chance_dis(m_rng) < m_config.predator_spawn_probability ? Type::PREDATOR : Type::FEEDER);
+		m_new_bodies = true;
 		m_agents.emplace_back(std::move(brain), initial_transform, type, -1.0f, -1.0f,
 			state_hidden_dim(tier), m_rng(), tier);
 		if(!m_config.teachers_enabled) m_agents.back().m_autonomy = 1.0f;
+		if(m_agent_log)
+		{
+			auto& a = m_agents.back();
+			a.m_life.id = m_next_id++;
+			a.m_life.birth = m_tick_count;
+			record_agent(a, "spawn", m_tick_count);
+		}
 	}
 }
 
@@ -658,6 +841,7 @@ void Simulation::update_food_decay()
 		if(m_config.food_lifetime_ticks > 0
 			&& food.age_ticks >= m_config.food_lifetime_ticks)
 		{
+			if(m_voxels.active()) m_voxels.deposit(food.position, food.minerals);
 			++m_total_food_decayed;
 			continue;
 		}
@@ -670,6 +854,20 @@ void Simulation::update_food_decay()
 void Simulation::update_food_regrowth()
 {
 	++m_food_spawn_timer;
+	if(m_voxels.active())
+	{
+		if(m_food_spawn_timer < m_config.voxels.interval) return;
+		m_food_spawn_timer = 0;
+		m_voxels.advance([&](glm::vec3 pos) {
+			if(m_food.size() >= m_config.max_food) return false;
+			const bool toxic = std::bernoulli_distribution(m_config.toxic_vegetation_probability)(m_plant_rng);
+			const float variation = std::uniform_real_distribution<float>(-0.08f,0.08f)(m_plant_rng);
+			m_food.push_back({toxic ? FoodType::TOXIC_VEGETABLE : FoodType::VEGETABLE, pos, 0, variation});
+			++m_grown;
+			return true;
+		});
+		return;
+	}
 	if(m_config.food_regrowth_mode == FoodRegrowthMode::FIXED)
 	{
 		if(m_food_spawn_timer >= m_config.food_spawn_interval_ticks)
@@ -866,8 +1064,62 @@ void Simulation::write_header()
 		<< ",feeder_sightings,feeder_projected_distance,feeder_opponent_weight"
 		<< ",predator_sightings,predator_projected_distance,predator_opponent_weight"
 		<< ",linear_inertia,max_linear_acceleration,linear_drag,visual_motion,mean_visual_weight_x,mean_visual_weight_y,declined,toxic_declined,witnessed,profiles_swapped,observation_strength,reverse_profiles_after"
-		<< ",target_beneficial_plants_per_feeder,predator_basal_cost"
+		<< ",movement_energy_cost_per_unit,predator_movement_multiplier,agent_radius,contact_corrections,feeder_birth,predator_birth,predator_hit_gain,intake_capacity,hit_intake,meat_intake,offspring_reserve,response_mutation,voxel_side,voxel_interval,plant_warmup_ticks,initial_nutrients,initial_plants,bottom_temp,surface_temp,surface_light,diffusion,decomposition,growth,dissolved,organic,immature,food_minerals,agent_minerals,grown"
+		<< ",max_food,swim_cost,target_beneficial_plants_per_feeder,predator_basal_cost"
 		<< ",feeder_small,feeder_medium,feeder_large,predator_small,predator_medium,predator_large,energy_per_extra_neuron,energy_trace_decay\n";
+}
+
+bool Simulation::start_agent_history(const std::string& path)
+{
+	if(m_agent_log || m_tick_count || path.empty()) return false;
+	auto file = std::make_unique<std::ofstream>(path, std::ios::noreplace);
+	if(!*file) return false;
+	m_agent_log = std::move(file);
+	*m_agent_log << "tick,event,id,parent,generation,birth,type,tier,age,energy,x,y,z,dx,dy,dz,travel,propulsion,"
+		"initial_weight,weight,sightings,first_sight,projected,hits,first_hit,last_hit,meals,children,opponent_delta,plant_abs_delta,changed_weights,offspring_reserve,motor_credits,positive_advantage,negative_advantage,positive_credits,intake_load,overload_cost\n";
+	for(auto& a : m_agents)
+	{
+		a.m_life.id = m_next_id++;
+		a.m_life.initial_weight = a.opponent_weight();
+		record_agent(a, "founder", 0);
+	}
+	m_agent_log->flush();
+	return bool(*m_agent_log);
+}
+
+void Simulation::record_agent(const Agent& a, const char* event, std::size_t tick)
+{
+	const auto& l = a.m_life;
+	const auto& p = a.m_transform[3];
+	const auto& d = l.displacement;
+	*m_agent_log << tick << ',' << event << ',' << l.id << ',' << l.parent << ',' << l.generation
+		<< ',' << l.birth << ',' << (a.m_type == Agent::AgentType::FEEDER ? "feeder" : "predator")
+		<< ',' << brain_tier_name(a.brain_tier()) << ',' << a.m_age << ',' << a.m_energy
+		<< ',' << p.x << ',' << p.y << ',' << p.z << ',' << d.x << ',' << d.y << ',' << d.z
+		<< ',' << l.travel << ',' << l.propulsion << ',' << l.initial_weight << ',' << a.opponent_weight()
+		<< ',' << l.sightings << ',' << l.first_sight << ',' << l.projected << ',' << l.hits
+		<< ',' << l.first_hit << ',' << l.last_hit << ',' << l.meals << ',' << l.children
+		<< ',' << l.opponent_delta << ',' << l.plant_delta << ',' << l.changed_weights << ',' << a.offspring_reserve()
+		<< ',' << l.motor_credits << ',' << l.positive_advantage << ',' << l.negative_advantage
+		<< ',' << l.positive_credits << ',' << a.intake_load() << ',' << l.overload_cost << '\n';
+}
+
+void Simulation::sample_agents()
+{
+	for(const auto& a : m_agents) record_agent(a, "sample", m_tick_count);
+	m_agent_log->flush();
+	if(!*m_agent_log)
+	{
+		std::cerr << "Individual history write failed\n";
+		m_agent_log.reset();
+	}
+}
+
+void Simulation::finish_agent_history()
+{
+	if(!m_agent_log) return;
+	if(m_tick_count % std::max<std::size_t>(1, m_config.telemetry_interval_ticks)) sample_agents();
+	m_agent_log.reset();
 }
 
 bool Simulation::start_history(const std::string& path)
@@ -885,6 +1137,7 @@ bool Simulation::start_history(const std::string& path)
 
 void Simulation::finish_history()
 {
+	finish_agent_history();
 	if(!m_history) return;
 	if(m_tick_count % std::max<std::size_t>(1, m_config.telemetry_interval_ticks))
 		write_telemetry(true);
@@ -926,7 +1179,33 @@ void Simulation::write_telemetry(const bool force)
 		<< ',' << stats.mean_visual_weights.x << ',' << stats.mean_visual_weights.y
 		<< ',' << m_declined << ',' << m_toxic_declined << ',' << m_witnessed
 		<< ',' << m_profiles_swapped << ',' << m_config.observation_strength
-		<< ',' << m_config.reverse_profiles_after
+		<< ',' << m_config.reverse_profiles_after;
+	double dissolved = 0, organic = 0, immature = 0, food_mass = 0, agent_mass = 0;
+	for(const auto& c : m_voxels.cells())
+	{
+		dissolved += c.dissolved;
+		organic += c.organic;
+		immature += c.biomass;
+	}
+	if(m_voxels.active())
+	{
+		for(const auto& f : m_food) food_mass += f.minerals;
+		for(const auto& a : m_agents) agent_mass += a.m_minerals;
+	}
+	double banked = 0;
+	for(const auto& a : m_agents) banked += a.offspring_reserve();
+	*m_telemetry_output << ',' << m_config.movement_energy_cost_per_unit << ',' << m_config.predator_movement_multiplier
+		<< ',' << m_config.agent_radius << ',' << m_contact_corrections
+		<< ',' << (m_config.feeder_birth == Agent::BirthMode::SURPLUS ? "surplus" : "legacy")
+		<< ',' << (m_config.predator_birth == Agent::BirthMode::SURPLUS ? "surplus" : "legacy")
+		<< ',' << m_config.predator_hit_gain << ',' << m_config.intake_capacity << ',' << double(m_feeder_attacks)*m_config.predator_hit_gain
+		<< ',' << m_total_meat_eaten*50 << ',' << banked;
+	const auto& v = m_config.voxels;
+	*m_telemetry_output << ',' << mutation_name(m_config.response_mutation) << ',' << v.side << ',' << v.interval << ',' << m_config.plant_warmup_ticks << ',' << (v.side ? v.nutrients : 0) << ',' << m_initial_plants
+		<< ',' << v.bottom << ',' << v.surface << ',' << v.light << ',' << v.diffusion
+		<< ',' << v.decomposition << ',' << v.growth << ',' << dissolved << ',' << organic
+		<< ',' << immature << ',' << food_mass << ',' << agent_mass << ',' << m_grown
+		<< ',' << m_config.max_food << ',' << m_config.swim_cost
 		<< ',' << m_config.target_beneficial_plants_per_feeder << ',' << m_config.predator_basal_cost;
 	for(const auto* counts : {&stats.feeder_tiers, &stats.predator_tiers})
 		for(std::size_t tier = static_cast<std::size_t>(BrainTier::SMALL); tier < BRAIN_TIER_COUNT; ++tier)
@@ -993,6 +1272,12 @@ Simulation::~Simulation() = default;
 state_checksum::type Simulation::state_checksum() const
 {
 	auto hash = ::state_checksum::initial;
+	if(m_voxels.active())
+	{
+		m_voxels.hash(hash);
+		for(const auto& a : m_agents) ::state_checksum::add(hash, a.m_minerals);
+		for(const auto& f : m_food) ::state_checksum::add(hash, f.minerals);
+	}
 	::state_checksum::add(hash, m_agents.size());
 	for(const Agent& agent : m_agents) ::state_checksum::add(hash, agent.checksum());
 	::state_checksum::add(hash, m_food.size());

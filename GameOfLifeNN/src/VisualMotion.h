@@ -2,6 +2,7 @@
 #define VISUAL_MOTION_H
 
 #include "StateChecksum.h"
+#include "ResponseMutation.h"
 #include <glm/glm.hpp>
 #include <random>
 #include <string_view>
@@ -84,6 +85,12 @@ public:
 	}
 
 	glm::vec2 weights() const { return m_weights; }
+	void mutate(ResponseMutation mode, std::mt19937& rng, bool scalar)
+	{
+		mutate_response(m_weights.x, mode, rng);
+		if(!scalar) mutate_response(m_weights.y, mode, rng);
+	}
+
 	void inherit(const VisualMotion& parent) { m_weights = parent.m_weights; }
 
 	void checksum(state_checksum::type& hash) const

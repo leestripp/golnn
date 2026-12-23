@@ -1,5 +1,11 @@
 # GameOfLifeNN · golnn
 
+[Sphere contacts for all agents](docs/model.md#agent-contacts) · [Collision pilot](experiments/collisions/README.md)
+
+[Optional inherited response mutations](docs/model.md#optional-mutation-of-inherited-responses) · [Pilot results](experiments/mutation/README.md)
+
+[Launch a configurable voxel tank](docs/voxel-world.md)
+
 [Session handoff for v0.11.0](HANDOFF.md) · [Research plan](plan.md)
 
 GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow predators move through a bounded 3D world, spend energy, find food and pass learned policies to their offspring. The experiment asks which behaviours tiny agents can learn from sensory experience and energy outcomes, and which still depend on teaching.
@@ -13,6 +19,8 @@ GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow pred
 | [Plant profile reversal, seed 42](experiments/food-learning/README.md) | In the last 500 ticks, beneficial acceptance exceeded toxic acceptance by 9.78 percentage points with observation and 6.65 without it. | Both groups still accepted most toxic contacts. One paired run cannot establish a social learning advantage. |
 
 The stock run also showed clustering. To establish flocking we need to measure coordinated movement over time and account for density, food patches and births near parents. [Earlier predator experiments](experiments/predator-policy/README.md) recorded extinction under different mechanics. Their results remain separate.
+
+Both species fund newborns from intake above their adult reserves. For the original voxel runs use `GOLNN_FEEDER_BIRTH=legacy GOLNN_PREDATOR_BIRTH=legacy` or benchmark flags `--legacy-feeder-birth --legacy-predator-birth`. See the [feeder study](experiments/feeder-birth/README.md). See [energy and reproduction](docs/model.md#reproduction-telemetry) and [intake comparisons](experiments/predator-intake/README.md).
 
 ## Build and run
 
@@ -36,9 +44,9 @@ On Wayland, a Vulkan-enabled build tries Vulkan first. Use `GOLNN_RENDERER=openg
 
 Feeders spend 0.02000, 0.02216 or 0.02488 energy per tick for small, medium or large brains before movement and group savings. Predators spend 0.03000, 0.03216 or 0.03488. In the benchmark, `--equal-basal-cost` restores the 0.02 predator base rate and `--flat-metabolism` disables brain-size upkeep. Use separate result files for each model.
 
-Predators can eat feeders and meat only. Adaptive regrowth targets one beneficial plant per feeder. Toxic plants count towards the global food cap only, never the nutrition target. Grouped feeders can save up to 15% of base metabolism. See the [diet comparison](experiments/no-cannibalism/README.md).
+Predators feed on living feeders. Deaths recycle remaining minerals into local organic matter in the voxel tank. No edible carcass is created. Legacy adaptive regrowth targets two beneficial plants per feeder. In the [voxel GUI](docs/voxel-world.md), growth is independent of population. It uses 10,000 nutrient units, a 0.044 growth setting, 2,000 shared food slots and speed-dependent swimming costs. Toxic plants count towards the global food cap only, never the nutrition target. Grouped feeders can save up to 15% of base metabolism. See the [diet comparison](experiments/no-cannibalism/README.md).
 
-The current GUI starts with 100 agents and 150 plants in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Later spawns resume ordinary patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
+The GUI starts with 100 agents and 300 plants in voxel mode (150 in the legacy environment) in a cube 100 units wide. Each starting plant gets a random position within its own equal-volume region. Later spawns resume ordinary patch growth. GUI history records this startup setting as `spread_initial_food`. Headless benchmarks retain their historical clustered start. The 90 feeders split into 30 small, 30 medium and 30 large. The 10 predators split 4/3/3, with the extra predator assigned by seed. The right panel tracks all six groups. Only spawns are balanced. Natural births and deaths change the proportions.
 
 The v0.10.1 stock studies above started entirely small-brained. Use `--brain-tier small --one-step-credit` in the benchmark to replay those seeds. For mixed populations, use `--brain-tier mixed`.
 
@@ -65,7 +73,7 @@ Teacher-free GUI runs enable two independent responses. `GOLNN_VISUAL_MOTION` co
 
 The app normally picks a fresh seed. For reproducible starts set `GOLNN_SEED`, `GOLNN_TEACHER_TICKS` and `GOLNN_RAMP_TICKS` (positive ramp). The default state schedule remains 300/2000. Recent sampled state choices and predator movements now share energy credit with a decay of 0.9 per tick. See the [model](docs/model.md) for the weighting.
 
-**History** is saved automatically under `$XDG_STATE_HOME/golnn/history/`, normally `~/.local/state/golnn/history/`. The timestamped CSV includes the seed, all six population counts, initial state, samples every 100 ticks and a final sample on normal close. It records aggregate measurements. It cannot restore an agent’s brain or reconstruct every intervention.
+**History** is saved automatically under `$XDG_STATE_HOME/golnn/history/`, normally `~/.local/state/golnn/history/`. The timestamped CSV includes the seed, all six population counts, initial state, samples every 100 ticks and a final sample on normal close. The companion [individual history](docs/model.md#individual-histories) tracks each agent and its lineage in a separate `.agents.csv` file. It cannot restore an agent’s brain or reconstruct every intervention.
 
 ## How the agents learn
 
@@ -97,3 +105,11 @@ The motor test evaluates supervised steering. The benchmark takes measured ticks
 | [Experiments](experiments/README.md) | Protocols, reports and raw data by model generation |
 | [Roadmap](plan.md) | Open questions and proposed measurements |
 | [Contributor guide](AGENTS.md) | Build targets, implementation constraints and verification |
+
+### Starting predator share
+
+Use `GOLNN_PREDATOR_SHARE=0.05` for the GUI or `--predator-share 0.05`
+in the benchmark. Mixed batches round to the nearest whole animal, giving
+95 feeders and 5 predators per 100 agents. Single-tier batches sample
+individually. This setting also applies to manually added batches. Offspring
+keep the parent species. The default share remains 0.10.

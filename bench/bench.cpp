@@ -27,12 +27,23 @@ namespace
 		std::size_t samples = 1;
 		std::uint32_t seed = 12345;
 		std::size_t workers = 0;
+		VoxelSettings voxels;
+		bool swim_cost = false;
+		std::size_t max_food = 1000;
+		std::size_t plant_warmup = 0;
+		bool legacy_birth = false;
+		bool legacy_feeder_birth = false;
+		float intake_capacity = 0;
+		float hit_gain = 5;
+		ResponseMutation mutation = ResponseMutation::BASELINE;
+		bool custom_environment = false;
 		bool fixed_food = false;
 		bool energy_learning = true;
 		bool sample_frozen_policy = false;
 		bool thermoregulation = true;
 		bool observations = true;
 		std::size_t reverse_after = 0;
+		float predator_share = 0.1f;
 		float toxic_probability = 0.25f;
 		bool flat_metabolism = false;
 		bool equal_basal_cost = false;
@@ -40,10 +51,12 @@ namespace
 		std::size_t teacher_ticks = SimulationConfig{}.state_teacher_ticks;
 		std::size_t ramp_ticks = SimulationConfig{}.state_autonomy_ramp_ticks;
 		float propulsion_cost = 0.02f;
+		float predator_movement_multiplier = 1.0f;
 		std::size_t food_lifetime = 1800;
-		std::string telemetry_path;
+		std::string telemetry_path, agent_log;
 		bool mixed_brains = false;
 		bool spread_food = false;
+		float agent_radius = 0.45f;
 		bool linear_inertia = true;
 		bool teachers = true;
 		VisualMotionMode motion = VisualMotionMode::OFF;
@@ -65,7 +78,7 @@ namespace
 	{
 		std::size_t consumed = 0;
 		const unsigned long parsed = std::stoul(std::string(value), &consumed);
-		if(consumed != value.size()) throw std::invalid_argument(std::string("invalid ") + name);
+		if(value.starts_with("-") || consumed != value.size()) throw std::invalid_argument(std::string("invalid ") + name);
 		return parsed;
 	}
 
@@ -73,8 +86,8 @@ namespace
 	{
 		std::size_t consumed = 0;
 		const float parsed = std::stof(std::string(value), &consumed);
-		if(consumed != value.size() || parsed < 0.0f || parsed > 1.0f)
-			throw std::invalid_argument("toxic probability must be between 0 and 1");
+		if(consumed != value.size() || !(parsed >= 0.0f && parsed <= 1.0f))
+			throw std::invalid_argument("probability must be between 0 and 1");
 		return parsed;
 	}
 
@@ -106,12 +119,17 @@ namespace
 			if(arg == "--help" || arg == "-h")
 			{
 				std::cout << "usage: golnn_bench [ticks] [agents] [food] [world_size] "
-				             "[--samples N] [--seed N] [--workers N] [--fixed-food] [--telemetry PATH] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT]\n";
+				             "[--samples N] [--seed N] [--workers N] [--fixed-food | --voxels SIDE] [--swim-cost] [--max-food N] [--plant-warmup TICKS] [--voxel-interval TICKS] [--nutrients MASS] [--light 0..1] [--bottom-temp C] [--surface-temp C] [--diffusion RATE] [--decomposition RATE] [--growth RATE] [--telemetry PATH] [--agent-log PATH] [--legacy-predator-birth] [--legacy-feeder-birth] [--intake-capacity ENERGY] [--hit-gain 0..5] [--response-mutation baseline|standard|broad] [--brain-tier small|medium|large|mixed] [--no-teachers] [--spread-food] [--agent-radius R] [--instant-translation] [--visual-motion off|explore|learn] [--opponent-motion off|explore|learn] [--scalar-brains] [--flat-metabolism] [--equal-basal-cost] [--one-step-credit] [--teacher-ticks N] [--ramp-ticks N] [--no-energy-learning | --sample-frozen-policy] [--no-thermoregulation] [--no-observation] [--reverse-after TICKS] [--predator-share 0..1] [--toxic-probability 0..1] [--food-lifetime TICKS] [--propulsion-cost ENERGY_PER_UNIT] [--predator-movement-multiplier FACTOR]\n";
 				std::exit(0);
 			}
 			if(arg == "--equal-basal-cost") options.equal_basal_cost = true;
 			else if(arg == "--flat-metabolism") options.flat_metabolism = true;
 			else if(arg == "--no-teachers") options.teachers = false;
+			else if(arg == "--agent-radius")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing agent radius");
+				options.agent_radius = parse_nonnegative_float(argv[i], "agent radius");
+			}
 			else if(arg == "--instant-translation") options.linear_inertia = false;
 			else if(arg == "--spread-food") options.spread_food = true;
 			else if(arg == "--visual-motion" || arg == "--opponent-motion")
@@ -164,20 +182,90 @@ namespace
 			{
 				options.fixed_food = true;
 			}
+			else if(arg == "--predator-share")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing predator share");
+				options.predator_share = parse_probability(argv[i]);
+			}
 			else if(arg == "--toxic-probability")
 			{
 				if(++i >= argc) throw std::invalid_argument("--toxic-probability requires a value");
 				options.toxic_probability = parse_probability(argv[i]);
+			}
+			else if(arg == "--swim-cost") options.swim_cost = true;
+			else if(arg == "--max-food")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing food capacity");
+				options.max_food = parse_size(argv[i], "food capacity");
+			}
+			else if(arg == "--plant-warmup")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing plant warmup");
+				options.plant_warmup = parse_size_allow_zero(argv[i], "plant warmup");
+				options.custom_environment = true;
+			}
+			else if(arg == "--voxel-interval")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing voxel interval");
+				options.voxels.interval = parse_size(argv[i], "voxel interval");
+				options.custom_environment = true;
+			}
+			else if(arg == "--voxels")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing voxel side");
+				options.voxels.side = parse_size(argv[i], "voxel side");
+			}
+			else if(arg == "--nutrients" || arg == "--light" || arg == "--bottom-temp" || arg == "--surface-temp" || arg == "--diffusion" || arg == "--decomposition" || arg == "--growth")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing environment value");
+				std::size_t end = 0;
+				const double value = std::stod(argv[i], &end);
+				if(end != std::string_view(argv[i]).size()) throw std::invalid_argument("Invalid environment value");
+				options.custom_environment = true;
+				if(arg == "--nutrients") options.voxels.nutrients = value;
+				else if(arg == "--light") options.voxels.light = value;
+				else if(arg == "--bottom-temp") options.voxels.bottom = value;
+				else if(arg == "--surface-temp") options.voxels.surface = value;
+				else if(arg == "--diffusion") options.voxels.diffusion = value;
+				else if(arg == "--decomposition") options.voxels.decomposition = value;
+				else if(arg == "--growth") options.voxels.growth = value;
 			}
 			else if(arg == "--food-lifetime")
 			{
 				if(++i >= argc) throw std::invalid_argument("--food-lifetime requires a value");
 				options.food_lifetime = parse_size_allow_zero(argv[i], "food lifetime");
 			}
+			else if(arg == "--predator-movement-multiplier")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing predator movement multiplier");
+				options.predator_movement_multiplier = parse_nonnegative_float(argv[i], "predator movement multiplier");
+			}
 			else if(arg == "--propulsion-cost")
 			{
 				if(++i >= argc) throw std::invalid_argument("--propulsion-cost requires a value");
 				options.propulsion_cost = parse_nonnegative_float(argv[i], "propulsion cost");
+			}
+			else if(arg == "--response-mutation")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing mutation profile");
+				options.mutation = parse_mutation(argv[i]);
+			}
+			else if(arg == "--legacy-feeder-birth") options.legacy_feeder_birth = true;
+			else if(arg == "--legacy-predator-birth") options.legacy_birth = true;
+			else if(arg == "--intake-capacity")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing intake capacity");
+				options.intake_capacity = parse_nonnegative_float(argv[i], "intake capacity");
+			}
+			else if(arg == "--hit-gain")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing hit gain");
+				options.hit_gain = parse_nonnegative_float(argv[i], "hit gain");
+			}
+			else if(arg == "--agent-log")
+			{
+				if(++i >= argc) throw std::invalid_argument("Missing individual history path");
+				options.agent_log = argv[i];
 			}
 			else if(arg == "--telemetry")
 			{
@@ -199,9 +287,13 @@ namespace
 		}
 		if(positional.size() > 4) throw std::invalid_argument("too many positional arguments");
 		if(!positional.empty()) options.ticks = parse_size(positional[0], "tick count");
-		if(positional.size() > 1) options.agents = parse_size(positional[1], "agent count");
-		if(positional.size() > 2) options.food = parse_size(positional[2], "food count");
+		if(positional.size() > 1) options.agents = parse_size_allow_zero(positional[1], "agent count");
+		if(positional.size() > 2) options.food = parse_size_allow_zero(positional[2], "food count");
 		if(positional.size() > 3) options.world = parse_world(positional[3]);
+		if((options.custom_environment && !options.voxels.side) || (options.voxels.side && options.fixed_food))
+			throw std::invalid_argument("Use --voxels SIDE for voxel settings without --fixed-food");
+		if(!options.agent_log.empty() && (options.samples != 1 || options.agent_log == options.telemetry_path))
+			throw std::invalid_argument("Use one sample and separate individual and population paths");
 		return options;
 	}
 
@@ -210,6 +302,15 @@ namespace
 	                  std::size_t& final_food)
 	{
 		SimulationConfig config;
+		config.response_mutation = options.mutation;
+		if(options.legacy_feeder_birth) config.feeder_birth = Agent::BirthMode::LEGACY;
+		if(options.legacy_birth) config.predator_birth = Agent::BirthMode::LEGACY;
+		config.intake_capacity = options.intake_capacity;
+		config.predator_hit_gain = options.hit_gain;
+		config.voxels = options.voxels;
+		config.max_food = options.max_food;
+		config.swim_cost = options.swim_cost;
+		config.plant_warmup_ticks = options.plant_warmup;
 		config.seed = options.seed;
 		if(options.one_step_credit) config.energy_trace_decay = 0.0f;
 		config.state_teacher_ticks = options.teacher_ticks;
@@ -220,6 +321,7 @@ namespace
 		config.mixed_brains = options.mixed_brains;
 		config.teachers_enabled = options.teachers;
 		config.spread_initial_food = options.spread_food;
+		config.agent_radius = options.agent_radius;
 		config.linear_inertia = options.linear_inertia;
 		config.visual_motion = options.motion;
 		config.opponent_motion = options.opponent;
@@ -232,13 +334,17 @@ namespace
 		config.energy_reward_learning = options.energy_learning;
 		config.sample_frozen_policy = options.sample_frozen_policy;
 		config.feeder_group_max_energy_saving = options.thermoregulation ? 0.15f : 0.0f;
+		config.predator_spawn_probability = options.predator_share;
 		config.toxic_vegetation_probability = options.toxic_probability;
 		if(options.equal_basal_cost) config.predator_basal_cost = 0.02f;
 		if(options.flat_metabolism) config.energy_per_extra_neuron = 0.0f;
 		config.movement_energy_cost_per_unit = options.propulsion_cost;
+		config.predator_movement_multiplier = options.predator_movement_multiplier;
 		config.food_lifetime_ticks = options.food_lifetime;
 		config.telemetry_path = options.telemetry_path;
 		Simulation sim(options.agents, options.food, options.world, config);
+		if(!options.agent_log.empty() && !sim.start_agent_history(options.agent_log))
+			throw std::runtime_error("Cannot create individual history " + options.agent_log);
 		sim.tick(); // Warm caches; every sample starts from the same seeded state.
 
 		const auto t0 = std::chrono::steady_clock::now();
@@ -246,6 +352,7 @@ namespace
 		const auto t1 = std::chrono::steady_clock::now();
 
 		const double total_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+		sim.finish_agent_history();
 		const EcologyStats stats = sim.ecology_stats();
 		checksum = sim.state_checksum();
 		final_agents = sim.m_agents.size();

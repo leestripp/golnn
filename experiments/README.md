@@ -8,6 +8,10 @@
 |---|---|---|
 | How did food supply and predator metabolism affect early counts? | [Nutrition and metabolism](food-metabolism/README.md) | Four matched seeds plus a separate GUI observation. |
 | What changed after removing predator cannibalism? | [Predator diet](no-cannibalism/README.md) | Four matched seeds, with neighbour sensing changed too. |
+| Does expensive travel limit predator reproduction? | [Predator movement](predator-movement/README.md) | Three paired seeds at 1×, 2× and 4× cost. |
+| Does physical separation reduce attacks? | [Sphere contact](collisions/README.md) | Three matched pairs with teacher-free movement. |
+| How do surplus births and hit intake affect predator reproduction? | [Predator intake](predator-intake/README.md) | Legacy and four surplus settings, three seeds. |
+| How much variation reaches offspring? | [Response mutation](mutation/README.md) | Three profiles across three paired seeds. |
 | Do agents approach or avoid visible opponents? | [Opponent motion](opponent-motion/README.md) | Paired full-world motion and attack measurements. |
 | Does the learned response transfer to the full ecosystem? | [Full-world pilot](live-motion/README.md) | Teachers off, active neural policies and reproduction. |
 | Can a single feeder learn a directional response? | [Sensor and motion experiments](sensor-motion/README.md) | Frozen base policies, energy-trained visual projection, one feeder. |

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <glm/glm.hpp>
 #include "StateChecksum.h"
+#include "ResponseMutation.h"
 
 // A two-input value predictor shared by taste and observational learning.
 // It never receives plant types, teacher actions, or an observer reward.
@@ -44,6 +45,13 @@ public:
 		m_cursor = (m_cursor + 1) % m_trace.size();
 		m_trace[m_cursor] = glm::vec2(0);
 		--m_remaining;
+	}
+
+	glm::vec2 weights() const { return m_weights; }
+	void mutate(ResponseMutation mode, std::mt19937& rng)
+	{
+		mutate_response(m_weights.x, mode, rng);
+		mutate_response(m_weights.y, mode, rng);
 	}
 
 	void inherit(const FoodPolicy& parent) { m_weights = parent.m_weights; }

@@ -118,6 +118,15 @@ TEST_CASE(mixed_founders_are_balanced_and_replay_across_worker_and_batch_modes)
 		CHECK(predators == 3 || predators == 4);
 	}
 	CHECK(serial.state_checksum() == parallel.state_checksum());
+	// Founders no longer reproduce without eating. Fund the same predator
+	// in both runs so this test still exercises newborns and compaction.
+	for(auto* world : {&serial, &parallel})
+		for(auto& a : world->m_agents)
+			if(a.m_type == Agent::AgentType::PREDATOR)
+			{
+				a.consume_food_energy(110);
+				break;
+			}
 	for(int i = 0; i < 65; ++i)
 	{
 		serial.tick();

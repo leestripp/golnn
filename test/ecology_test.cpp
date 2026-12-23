@@ -43,7 +43,7 @@ TEST_CASE(toxic_plants_do_not_satisfy_emergency_or_regular_food_targets)
 	sim.tick();
 	const auto stats = sim.ecology_stats();
 	CHECK(stats.toxic_vegetables == 6);
-	CHECK(stats.vegetables - stats.toxic_vegetables == 6);
+	CHECK(stats.vegetables - stats.toxic_vegetables == 12);
 
 	config.food_balance_interval_ticks = 30;
 	Simulation emergency(1, 0, 100.0f, config);
@@ -446,7 +446,7 @@ TEST_CASE(newborns_start_inside_the_world_with_synchronized_poses)
 	config.worker_count = 1;
 	config.predator_spawn_probability = 0.0f;
 	Simulation sim(1, 0, 0.1f, config);
-	sim.m_agents.front().m_energy = 150;
+	sim.m_agents.front().consume_food_energy(120);
 	sim.tick();
 	CHECK(sim.m_agents.size() == 2);
 	const auto& child = sim.m_agents.back();
@@ -640,4 +640,419 @@ TEST_CASE(mixed_telemetry_records_founders_before_reproduction)
 	std::filesystem::remove(path);
 }
 
+TEST_CASE(voxel_closed_faces_and_diffusion)
+{
+	VoxelSettings settings;
+	settings.side = 3;
+	settings.nutrients = 0;
+	settings.growth = 0;
+	settings.decomposition = 1;
+	VoxelWorld grid(settings, 100, 42);
+	CHECK(grid.index(glm::vec3(-51)) == 0);
+	CHECK(grid.index(glm::vec3(50)) == 26);
+	CHECK(grid.index(glm::vec3(0)) == 13);
+	grid.deposit(glm::vec3(0), 1);
+	for(int i=0; i<2; ++i) grid.advance([](glm::vec3){ return false; });
+	double total = 0;
+	for(const auto& c : grid.cells())
+	{
+		CHECK(c.dissolved >= 0);
+		total += c.dissolved;
+	}
+	CHECK_NEAR(total, 1, 1e-12);
+	for(auto i : {4,10,12,14,16,22}) CHECK_NEAR(grid.cells()[i].dissolved, 0.08, 1e-12);
+	CHECK(grid.cells()[0].dissolved == 0);
+}
+
+TEST_CASE(voxel_growth_is_local_limited_and_retains_blocked_biomass)
+{
+	VoxelSettings s;
+	s.side = 1;
+	s.nutrients = 2;
+	s.bottom = s.surface = 22;
+	s.growth = 1;
+	auto blocked = [](glm::vec3){ return false; };
+	VoxelWorld grid(s, 100, 42);
+	for(int i=0; i<100; ++i) grid.advance(blocked);
+	CHECK(grid.cells()[0].biomass == 1);
+	CHECK(grid.cells()[0].dissolved == 1);
+	grid.advance([](glm::vec3){ return true; });
+	CHECK(grid.cells()[0].biomass == 0);
+	for(int mode=0; mode<3; ++mode)
+	{
+		auto v = s;
+		if(mode == 0) v.light = 0;
+		if(mode == 1) v.bottom = v.surface = 0;
+		if(mode == 2) v.nutrients = 0;
+		VoxelWorld disabled(v, 100, 42);
+		for(int i=0; i<100; ++i) disabled.advance(blocked);
+		CHECK(disabled.cells()[0].biomass == 0);
+	}
+}
+
+TEST_CASE(voxel_minerals_survive_birth_predation_expiry_and_last_death)
+{
+	SimulationConfig config;
+	config.seed = 42;
+	config.voxels.side = 3;
+	config.voxels.nutrients = 27;
+	config.voxels.interval = 1;
+	config.worker_count = 1;
+	config.food_lifetime_ticks = 5;
+	config.food_balance_interval_ticks = 1;
+	config.max_food = 10;
+	config.mixed_brains = true;
+	Simulation sim(10, 10, 1, config);
+	auto mass = [&]() {
+		double sum = 0;
+		for(const auto& c : sim.environment().cells()) sum += c.dissolved+c.organic+c.biomass;
+		for(const auto& f : sim.m_food) sum += f.minerals;
+		for(const auto& a : sim.m_agents) sum += a.m_minerals;
+		return sum;
+	};
+	for(int i=0; i<120; ++i)
+	{
+		if(i == 60) for(auto& a : sim.m_agents) a.m_energy = 0;
+		sim.tick();
+		CHECK_NEAR(mass(), 47, 1e-9);
+	}
+	CHECK(sim.m_agents.empty());
+	CHECK(sim.ecology_stats().total_births > 0);
+	CHECK(sim.ecology_stats().total_predation_events > 0);
+}
+
+TEST_CASE(voxel_cadence_uses_elapsed_ticks_and_skips_intermediate_updates)
+{
+	for(std::size_t interval : {5u,10u,30u})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.voxels.side = 1;
+		config.voxels.interval = interval;
+		config.voxels.growth = 0;
+		config.voxels.nutrients = 0;
+		config.food_lifetime_ticks = 1;
+		Simulation sim(0, 1, 100, config);
+		for(std::size_t tick=1; tick<=30; ++tick)
+		{
+			sim.tick();
+			const auto& cell = sim.environment().cells()[0];
+			if(tick < interval) CHECK(cell.organic == 1);
+			CHECK_NEAR(cell.organic+cell.dissolved, 1, 1e-12);
+		}
+		CHECK_NEAR(sim.environment().cells()[0].organic, 0.95, 1e-12);
+	}
+}
+
+TEST_CASE(individual_history_survives_compaction_and_preserves_replay)
+{
+	const auto path = std::filesystem::temp_directory_path() /
+		("golnn-agents-" + std::to_string(std::random_device{}()) + ".csv");
+	SimulationConfig config;
+	config.seed = 501;
+	config.predator_birth = Agent::BirthMode::LEGACY;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 1;
+	config.telemetry_interval_ticks = 2;
+	Simulation logged(2,0,100,config), control(2,0,100,config);
+	CHECK(logged.start_agent_history(path.string()));
+	for(auto* world : {&logged, &control})
+	{
+		world->m_agents.front().m_energy = 0;
+		for(int i=0; i<3; ++i) world->tick();
+	}
+	CHECK(logged.state_checksum() == control.state_checksum());
+	logged.finish_agent_history();
+	CHECK(!control.start_agent_history(path.string()));
+	std::ifstream file(path);
+	std::string line;
+	CHECK(std::getline(file,line) && line.starts_with("tick,event,id,parent,"));
+	CHECK(std::getline(file,line) && line.starts_with("0,founder,1,0,"));
+	CHECK(std::getline(file,line) && line.starts_with("0,founder,2,0,"));
+	CHECK(std::getline(file,line) && line.starts_with("1,energy,1,0,"));
+	CHECK(std::getline(file,line) && line.starts_with("1,birth,3,2,1,1,"));
+	for(int tick : {2,3})
+		for(int id : {2,3})
+			CHECK(std::getline(file,line) && line.starts_with(std::to_string(tick)+",sample,"+std::to_string(id)+","));
+	CHECK(!std::getline(file,line));
+	std::filesystem::remove(path);
+}
+
+TEST_CASE(predator_hit_intake_is_independent_of_damage)
+{
+	for(float gain : {5.f, 2.5f, 1.f, 0.f})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.predator_hit_gain = gain;
+		config.movement_energy_cost_per_unit = 0;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		Simulation sim(0,0,100,config);
+		for(auto type : {Agent::AgentType::PREDATOR, Agent::AgentType::FEEDER})
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},42),
+				glm::mat4(1),type,0.01f,50,4,42);
+		sim.tick();
+		CHECK_NEAR(sim.m_agents[0].m_energy,49.97f+gain,1e-4f);
+		CHECK_NEAR(sim.m_agents[1].m_energy,44.98f,1e-4f);
+	}
+}
+
+TEST_CASE(surplus_birth_waits_for_room_and_never_spends_adult_energy)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.predator_spawn_probability = 1;
+	config.max_agents = 2;
+	Simulation sim(2,0,100,config);
+	sim.tick();
+	CHECK(sim.ecology_stats().total_births == 0);
+	sim.m_agents[0].consume_food_energy(120);
+	sim.tick();
+	CHECK(sim.m_agents[0].offspring_reserve() == 65);
+	CHECK(sim.m_agents[0].m_energy < 195);
+	sim.m_agents[1].m_energy = 0;
+	sim.tick();
+	sim.tick();
+	CHECK(sim.ecology_stats().total_births == 1);
+	CHECK(sim.m_agents[0].m_energy > 190);
+	CHECK(sim.m_agents[1].m_energy == 65);
+}
+
+TEST_CASE(plant_warmup_matches_empty_tank_without_advancing_animals)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.seed = 42;
+	config.voxels.side = 4;
+	config.food_lifetime_ticks = 60;
+	Simulation empty(0,0,100,config);
+	Simulation cold(10,0,100,config);
+	config.plant_warmup_ticks = 751;
+	Simulation warm(10,0,100,config);
+	for(int i=0; i<751; ++i) empty.tick();
+	CHECK(warm.ecology_stats().tick == 0);
+	CHECK(warm.ecology_stats().total_births == 0);
+	for(std::size_t i=0; i<10; ++i)
+		CHECK(warm.m_agents[i].checksum() == cold.m_agents[i].checksum());
+	auto a = state_checksum::initial, b = a;
+	warm.environment().hash(a);
+	empty.environment().hash(b);
+	CHECK(a == b);
+	CHECK(warm.m_food.size() == empty.m_food.size());
+}
+
+TEST_CASE(spheres_separate_all_pair_types_without_free_momentum)
+{
+	using Type = Agent::AgentType;
+	for(auto first : {Type::FEEDER, Type::PREDATOR})
+	for(auto second : {Type::FEEDER, Type::PREDATOR})
+	for(float radius : {0.f, 0.45f})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.seed = 901;
+		config.agent_radius = radius;
+		config.max_linear_acceleration = 0;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		Simulation sim(0,0,100,config);
+		for(auto type : {first, second})
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},4),
+				glm::mat4(1),type,0.01f,50,4,42);
+		for(int tick = 0; tick < 2; ++tick)
+		{
+			sim.tick();
+			const auto& a = sim.m_agents[0];
+			const auto& b = sim.m_agents[1];
+			CHECK_NEAR(glm::distance(a.m_transform[3],b.m_transform[3]),2*radius,1e-5f);
+			CHECK_NEAR(glm::length(a.m_transform[3]-a.m_prev_transform[3]),0,1e-5f);
+			CHECK_NEAR(glm::length(b.m_transform[3]-b.m_prev_transform[3]),0,1e-5f);
+			CHECK(a.m_brain.get_state() == a.m_transform);
+			CHECK(b.m_brain.get_state() == b.m_transform);
+		}
+		CHECK(sim.ecology_stats().total_predation_events == (first == second ? 0u : 2u));
+	}
+}
+
+TEST_CASE(fast_feeders_cannot_swap_sides_and_pay_for_accepted_motion)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.seed = 902;
+	config.max_linear_acceleration = 0;
+	config.movement_energy_cost_per_unit = 1;
+	config.feeder_group_max_energy_saving = 0;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	Simulation sim(0,0,100,config);
+	for(float sign : {-1.f, 1.f})
+	{
+		glm::mat4 pose(1);
+		pose[3].x = sign*0.5f;
+		sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},4),
+			pose,Agent::AgentType::FEEDER,0.01f,50,4,42);
+		sim.m_agents.back().m_prev_transform[3].x += sign;
+	}
+	sim.tick();
+	CHECK_NEAR(sim.m_agents[0].m_transform[3].x,-0.45f,1e-5f);
+	CHECK_NEAR(sim.m_agents[1].m_transform[3].x,0.45f,1e-5f);
+	for(auto& a : sim.m_agents) CHECK_NEAR(a.m_energy,49.93f,1e-4f);
+}
+
+TEST_CASE(sphere_contact_near_wall_leaves_centres_inside)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.max_linear_acceleration = 0;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	Simulation sim(0,0,100,config);
+	for(float x : {49.9f,50.f})
+	{
+		glm::mat4 pose(1);
+		pose[3].x = x;
+		sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},4),
+			pose,Agent::AgentType::PREDATOR,0.01f,50,4,42);
+	}
+	sim.tick();
+	CHECK_NEAR(sim.m_agents[0].m_transform[3].x,49.1f,1e-5f);
+	CHECK_NEAR(sim.m_agents[1].m_transform[3].x,50.f,1e-5f);
+}
+
+TEST_CASE(predator_movement_multiplier_changes_only_predator_cost)
+{
+	for(float probability : {0.f, 1.f})
+	{
+		SimulationConfig config;
+		config.worker_count = 1;
+		config.seed = 1001;
+		config.predator_spawn_probability = probability;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		Simulation base(1,0,100,config);
+		config.predator_movement_multiplier = 4;
+		Simulation costly(1,0,100,config);
+		base.tick();
+		costly.tick();
+		const auto& a = base.m_agents.front();
+		const auto& b = costly.m_agents.front();
+		CHECK(a.m_transform == b.m_transform);
+		const float distance = glm::distance(a.m_transform[3], a.m_prev_transform[3]);
+		CHECK(distance > 0);
+		CHECK_NEAR(a.m_energy - b.m_energy, probability*0.06f*distance, 2e-5f);
+	}
+}
+
 TEST_MAIN
+
+TEST_CASE(equal_energy_changes_give_both_autonomous_motor_policies_equal_credit)
+{
+	SimulationConfig config;
+	config.seed = 97;
+	config.worker_count = 1;
+	config.teachers_enabled = false;
+	config.predator_basal_cost = 0.02f;
+	config.movement_energy_cost_per_unit = 0;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	Simulation sim(0,0,100,config);
+	for(auto type : {Agent::AgentType::PREDATOR, Agent::AgentType::FEEDER})
+	{
+		Agent a(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+			glm::mat4(1),type,0.05f,50,4,42,BrainTier::CUSTOM);
+		a.update(sim);
+		a.m_energy += 5;
+		a.update(sim);
+		CHECK(a.m_life.motor_credits == 1);
+		CHECK(a.m_life.positive_credits == 1);
+		CHECK_NEAR(a.m_life.positive_advantage, 4.98f/50 + 0.01f*0.02f/50, 1e-5f);
+		a.m_energy -= 5;
+		a.update(sim);
+		CHECK(a.m_life.motor_credits == 2);
+		CHECK(a.m_life.negative_advantage < -0.1);
+	}
+}
+
+TEST_CASE(repeated_contact_still_hits_but_overload_reaches_the_motor_reward)
+{
+	SimulationConfig config;
+	config.seed = 97;
+	config.worker_count = 1;
+	config.teachers_enabled = false;
+	config.intake_capacity = 5;
+	config.max_linear_acceleration = 0;
+	config.agent_radius = 0;
+	config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+	Simulation sim(0,0,100,config);
+	for(auto type : {Agent::AgentType::PREDATOR, Agent::AgentType::FEEDER})
+		sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+			glm::mat4(1),type,0.05f,50,4,42,BrainTier::CUSTOM);
+	sim.tick();
+	CHECK_NEAR(sim.m_agents[0].m_energy,54.97f,1e-4f);
+	sim.tick();
+	CHECK(sim.ecology_stats().feeder_attacks == 2);
+	// One unit fits, four are wasted and cost one. Metabolism still applies.
+	CHECK_NEAR(sim.m_agents[0].m_energy,54.94f,1e-4f);
+	CHECK_NEAR(sim.m_agents[0].m_life.overload_cost,1,1e-5f);
+	sim.tick();
+	CHECK(sim.ecology_stats().feeder_attacks == 3);
+	CHECK_NEAR(sim.m_agents[0].m_last_energy_reward,-0.03f/50,1e-5f);
+}
+
+TEST_CASE(overload_is_shared_and_birth_does_not_empty_the_parent)
+{
+	for(auto type : {Agent::AgentType::PREDATOR, Agent::AgentType::FEEDER})
+	{
+		Agent parent(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+			glm::mat4(1),type,0.05f,50,4,42,BrainTier::CUSTOM);
+		parent.m_energy = parent.satiation_energy();
+		const float required = type == Agent::AgentType::PREDATOR ? 65.f : 55.f;
+		parent.consume_food_energy(required, Agent::BirthMode::SURPLUS, required);
+		auto child = parent.reproduce();
+		CHECK(child.intake_load() == 0);
+		CHECK(parent.intake_load() == required);
+		parent.consume_food_energy(20, Agent::BirthMode::SURPLUS, required);
+		CHECK_NEAR(parent.m_energy,parent.satiation_energy()-5,1e-5f);
+		CHECK(parent.offspring_reserve() == 0);
+		CHECK_NEAR(parent.m_life.overload_cost,5,1e-5f);
+	}
+}
+
+TEST_CASE(lethal_hit_recycles_remaining_minerals_without_a_second_meal)
+{
+	for(auto side : {0u, 2u})
+	{
+		SimulationConfig config;
+		config.seed = 19;
+		config.worker_count = 1;
+		config.voxels.side = side;
+		config.voxels.interval = 30;
+		config.voxels.nutrients = 0;
+		config.voxels.growth = 0;
+		config.max_linear_acceleration = 0;
+		config.agent_radius = 0;
+		config.food_regrowth_mode = FoodRegrowthMode::FIXED;
+		Simulation sim(0,0,100,config);
+		glm::mat4 pose(1);
+		pose[3] = glm::vec4(10,15,20,1);
+		for(auto type : {Agent::AgentType::PREDATOR, Agent::AgentType::FEEDER})
+			sim.m_agents.emplace_back(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE,{4},123),
+				pose,type,0.05f,50,4,42,BrainTier::CUSTOM);
+		sim.m_agents[1].m_energy = 5;
+		sim.tick();
+		CHECK(sim.m_agents.size() == 1);
+		CHECK(sim.m_food.empty());
+		CHECK(sim.ecology_stats().feeder_attacks == 1);
+		if(side)
+		{
+			const auto& env = sim.environment();
+			const auto cell = env.index(glm::vec3(pose[3]));
+			CHECK_NEAR(env.cells()[cell].organic,0.95,1e-9);
+			CHECK_NEAR(sim.m_agents.front().m_minerals,1.05,1e-9);
+		}
+		sim.tick();
+		CHECK_NEAR(sim.m_agents.front().m_energy,54.94f,1e-4f);
+		CHECK(sim.ecology_stats().total_meat_eaten == 0);
+		if(side)
+		{
+			for(int tick = 2; tick < 30; ++tick) sim.tick();
+			const auto& env = sim.environment();
+			CHECK(env.cells()[env.index(glm::vec3(pose[3]))].dissolved > 0);
+		}
+	}
+}

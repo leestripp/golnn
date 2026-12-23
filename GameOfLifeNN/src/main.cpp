@@ -73,6 +73,49 @@ namespace
 	SimulationConfig gui_config()
 	{
 		SimulationConfig config;
+		if(const char* mode = std::getenv("GOLNN_RESPONSE_MUTATION"))
+			config.response_mutation = parse_mutation(mode);
+		read_setting("GOLNN_PREDATOR_SHARE", config.predator_spawn_probability);
+		if(!(config.predator_spawn_probability <= 1.0f))
+		{
+			std::cerr << "GOLNN_PREDATOR_SHARE must be between 0 and 1\n";
+			std::exit(EXIT_FAILURE);
+		}
+		read_setting("GOLNN_PREDATOR_MOVEMENT_MULTIPLIER", config.predator_movement_multiplier);
+		read_setting("GOLNN_AGENT_RADIUS", config.agent_radius);
+		read_setting("GOLNN_HIT_GAIN", config.predator_hit_gain);
+		const auto birth_mode = [](const char* name) {
+			const char* raw = std::getenv(name);
+			if(!raw || std::string_view(raw) == "surplus") return Agent::BirthMode::SURPLUS;
+			if(std::string_view(raw) == "legacy") return Agent::BirthMode::LEGACY;
+			throw std::invalid_argument(std::string(name) + " must be legacy or surplus");
+		};
+		config.feeder_birth = birth_mode("GOLNN_FEEDER_BIRTH");
+		config.predator_birth = birth_mode("GOLNN_PREDATOR_BIRTH");
+		read_setting("GOLNN_VOXELS", config.voxels.side);
+		if(config.voxels.side)
+		{
+			config.plant_warmup_ticks = 750;
+			config.max_food = 2000;
+			config.intake_capacity = 100;
+			config.voxels.growth = 0.044;
+			config.voxels.nutrients = 10000;
+		}
+		read_setting("GOLNN_INTAKE_CAPACITY", config.intake_capacity);
+		read_setting("GOLNN_MAX_FOOD", config.max_food, std::size_t{1});
+		unsigned swim = config.voxels.side ? 1 : 0;
+		read_setting("GOLNN_SWIM_COST", swim);
+		if(swim > 1) throw std::invalid_argument("GOLNN_SWIM_COST must be 0 or 1");
+		config.swim_cost = swim != 0;
+		read_setting("GOLNN_PLANT_WARMUP", config.plant_warmup_ticks);
+		read_setting("GOLNN_VOXEL_INTERVAL", config.voxels.interval, std::size_t{1});
+		read_setting("GOLNN_NUTRIENTS", config.voxels.nutrients);
+		read_setting("GOLNN_BOTTOM_TEMP", config.voxels.bottom, -50.0);
+		read_setting("GOLNN_SURFACE_TEMP", config.voxels.surface, -50.0);
+		read_setting("GOLNN_LIGHT", config.voxels.light);
+		read_setting("GOLNN_GROWTH", config.voxels.growth);
+		read_setting("GOLNN_DIFFUSION", config.voxels.diffusion);
+		read_setting("GOLNN_DECOMPOSITION", config.voxels.decomposition);
 		config.mixed_brains = true;
 		config.spread_initial_food = true;
 		if(const char* value = std::getenv("GOLNN_TEACHERS"))
@@ -103,11 +146,20 @@ namespace
 		return config;
 	}
 
-	std::size_t initial_agent_count()
+	// The voxel tank needs a mature food supply while the first crop grows.
+	std::size_t starting_plants()
 	{
-		const char* value = std::getenv("GOLNN_INITIAL_AGENTS");
-		if(value == nullptr) return 100;
-		return std::clamp<std::size_t>(std::strtoul(value, nullptr, 10), 1, 10000);
+		std::size_t side = 0;
+		read_setting("GOLNN_VOXELS", side);
+		std::size_t plants = side ? 300 : 150;
+		read_setting("GOLNN_INITIAL_PLANTS", plants);
+		return plants;
+	}
+
+	std::size_t initial_count(const char* name, std::size_t count)
+	{
+		read_setting(name, count);
+		return count;
 	}
 }
 
@@ -183,7 +235,7 @@ private:
 
 Game::Game()
 	: m_app(Gtk::Application::create("com.lscppdev.golnn", Gio::Application::Flags::DEFAULT_FLAGS)),
-	m_simulation(initial_agent_count(), 150, 100.0f, gui_config())
+	m_simulation(initial_count("GOLNN_INITIAL_AGENTS", 100), starting_plants(), 100.0f, gui_config())
 {
 	m_app->signal_startup().connect(sigc::mem_fun(*this, &Game::on_startup));
 #ifdef GOLNN_HAS_VULKAN
@@ -272,7 +324,12 @@ void Game::on_startup()
 	if(error || !m_simulation.start_history(path.string()))
 		std::cerr << "Cannot save simulation history to " << path << '\n';
 	else
+	{
 		std::clog << "Saving simulation history to " << path << '\n';
+		const auto agents = directory / (path.stem().string() + ".agents.csv");
+		if(!m_simulation.start_agent_history(agents.string()))
+			std::cerr << "Cannot save individual history to " << agents << '\n';
+	}
 
 	m_window.signal_realize().connect([this]() {
 		m_timer_connection = Glib::signal_timeout().connect(
@@ -725,6 +782,14 @@ bool Game::on_timer_tick()
 
 int main()
 {
-	Game game;
-	return game.run();
+	try
+	{
+		Game game;
+		return game.run();
+	}
+	catch(const std::exception& error)
+	{
+		std::cerr << error.what() << '\n';
+		return EXIT_FAILURE;
+	}
 }

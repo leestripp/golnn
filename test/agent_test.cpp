@@ -48,12 +48,14 @@ TEST_CASE(canReproduce_uses_type_specific_thresholds)
 	Agent feeder = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 109.99f);
 	CHECK(!feeder.canReproduce());
 	feeder.m_energy = 110.0f; // FEEDER_ENERGY_TO_REPRODUCE
-	CHECK(feeder.canReproduce());
+	CHECK(!feeder.canReproduce());
+	CHECK(feeder.canReproduce(Agent::BirthMode::LEGACY));
 
 	Agent predator = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 129.99f);
 	CHECK(!predator.canReproduce());
 	predator.m_energy = 130.0f; // PREDATOR_ENERGY_TO_REPRODUCE
-	CHECK(predator.canReproduce());
+	CHECK(!predator.canReproduce());
+	CHECK(predator.canReproduce(Agent::BirthMode::LEGACY));
 }
 
 TEST_CASE(initial_energy_defaults_by_type)
@@ -77,7 +79,8 @@ TEST_CASE(catalog_tiers_are_used_and_inherited)
 	CHECK(parent.brain_tier() == BrainTier::MEDIUM);
 	CHECK(parent.m_brain.get_hidden_layer_dims() == movement_hidden_dims(BrainTier::MEDIUM));
 	CHECK(parent.get_state_brain_hidden_dim() == state_hidden_dim(BrainTier::MEDIUM));
-	parent.m_energy = 200.0f;
+	parent.m_energy = parent.satiation_energy();
+	parent.consume_food_energy(parent.m_type == Agent::AgentType::PREDATOR ? 65 : 55);
 	Agent child = parent.reproduce();
 	CHECK(child.brain_tier() == BrainTier::MEDIUM);
 	CHECK(child.m_brain.get_hidden_layer_dims() == movement_hidden_dims(BrainTier::MEDIUM));
@@ -127,11 +130,11 @@ TEST_CASE(hunger_sensor_tracks_energy_deficit_for_both_agent_types)
 TEST_CASE(overeating_wastes_surplus_and_costs_excess_energy_for_both_types)
 {
 	Agent predator = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0.0f), 195.0f);
-	predator.consume_food_energy(50.0f);
+	predator.consume_food_energy(50.0f, Agent::BirthMode::LEGACY);
 	// 50 excess beyond the 195 reserve costs 25%: 195 - 12.5.
 	CHECK_NEAR(predator.m_energy, 182.5f, 1e-5f);
 	Agent feeder = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 165.0f);
-	feeder.consume_food_energy(50.0f);
+	feeder.consume_food_energy(50.0f, Agent::BirthMode::LEGACY);
 	CHECK_NEAR(feeder.m_energy, 152.5f, 1e-5f);
 	for(const Agent* agent : {&predator, &feeder}) CHECK(agent->hunger() > 0.0f);
 
@@ -140,12 +143,12 @@ TEST_CASE(overeating_wastes_surplus_and_costs_excess_energy_for_both_types)
 	CHECK_NEAR(ordinary_meal.m_energy, 150.0f, 1e-5f); // Below the 165 reserve.
 }
 
-TEST_CASE(reproduce_halves_energy_and_preserves_type_and_structure)
+TEST_CASE(legacy_reproduce_halves_energy_and_preserves_type_and_structure)
 {
 	Agent parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 200.0f);
 	const std::vector<size_t> parent_dims = parent.m_brain.get_hidden_layer_dims();
 
-	Agent child = parent.reproduce();
+	Agent child = parent.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY);
 
 	CHECK_NEAR(parent.m_energy, 100.0f, 1e-4f);
 	CHECK_NEAR(child.m_energy, 100.0f, 1e-4f);
@@ -158,7 +161,8 @@ TEST_CASE(reproduce_halves_energy_and_preserves_type_and_structure)
 
 TEST_CASE(reproduce_places_child_near_parent)
 {
-	Agent parent = make_agent(Agent::AgentType::PREDATOR, glm::vec3(10.0f, -5.0f, 2.0f), 200.0f);
+	Agent parent = make_agent(Agent::AgentType::PREDATOR, glm::vec3(10.0f, -5.0f, 2.0f), 195.0f);
+	parent.consume_food_energy(65);
 	Agent child = parent.reproduce();
 
 	const glm::vec3 p = glm::vec3(parent.m_transform[3]);
@@ -397,6 +401,8 @@ TEST_CASE(reproduction_preserves_autonomy)
 {
 	Agent parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 200.0f);
 	parent.m_autonomy = 0.7f;
+	parent.m_energy = 165;
+	parent.consume_food_energy(55);
 	const Agent child = parent.reproduce();
 	CHECK_NEAR(child.m_autonomy, 0.7f, 1e-5f);
 }
@@ -444,8 +450,16 @@ TEST_CASE(close_feeder_groups_slightly_reduce_metabolic_energy_loss)
 	isolated.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
 	Simulation grouped(0, 0, 100.0f, config);
 	grouped.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
-	for(int i = 0; i < 12; ++i) // Exceeds the cap; saving must remain 15%.
-		grouped.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, glm::vec3(0.0f), 100.0f));
+	// Twelve non-overlapping neighbours still exceed six units of warmth.
+	for(int axis = 0; axis < 3; ++axis)
+	for(float x : {-0.7f, 0.7f})
+	for(float y : {-0.7f, 0.7f})
+	{
+		glm::vec3 pos(0);
+		pos[axis] = x;
+		pos[(axis+1)%3] = y;
+		grouped.m_agents.push_back(make_agent(Agent::AgentType::FEEDER, pos, 100.0f));
+	}
 
 	isolated.tick();
 	grouped.tick();
@@ -483,7 +497,7 @@ TEST_CASE(reproduction_preserves_environmental_credit_for_parent_only)
 	Simulation sim(0, 0, 100.0f);
 	auto parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0), 100);
 	parent.consume_food_energy(50);
-	auto child = parent.reproduce();
+	auto child = parent.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY);
 	CHECK_NEAR(parent.m_energy + child.m_energy, 150.0f, 1e-5f);
 	CHECK(parent.prepare_update(sim));
 	CHECK(child.prepare_update(sim));
@@ -741,7 +755,7 @@ TEST_CASE(visual_motion_only_trains_autonomous_feeders)
 		a.update(sim);
 		CHECK((a.visual_weights() != glm::vec2(0)) ==
 			(!teachers && energy && type == Agent::AgentType::FEEDER));
-		auto child = a.reproduce();
+		auto child = a.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY);
 		CHECK(child.visual_weights() == a.visual_weights());
 	}
 }
@@ -851,11 +865,118 @@ TEST_CASE(opponent_response_excludes_same_species_and_starts_fresh_in_children)
 		for(auto& agent : sim.m_agents)
 		{
 			CHECK((agent.opponent_weight() == 0) == same_species);
-			auto child = agent.reproduce();
+			auto child = agent.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY);
 			CHECK(child.opponent_weight() == agent.opponent_weight());
 			CHECK(!child.opponent_visible());
 		}
 	}
 }
 
+TEST_CASE(response_mutations_are_bounded_seeded_and_independent_of_parent_rng)
+{
+	for(auto type : {Agent::AgentType::FEEDER, Agent::AgentType::PREDATOR})
+	{
+		int standard_changes = 0, broad_changes = 0;
+		for(unsigned seed=1; seed<=128; ++seed)
+		{
+			Agent parent(ls3DRNN(Agent::PERCEPTION_VECTOR_SIZE, {4}, seed),
+				glm::mat4(1), type, 0.01f, 200, 4, seed);
+			Agent other = parent, third = parent, replay = parent;
+			const auto baseline = parent.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY);
+			const auto standard = other.reproduce(ResponseMutation::STANDARD, Agent::BirthMode::LEGACY);
+			const auto broad = third.reproduce(ResponseMutation::BROAD, Agent::BirthMode::LEGACY);
+			const auto repeat = replay.reproduce(ResponseMutation::BROAD, Agent::BirthMode::LEGACY);
+			CHECK(broad.checksum() == repeat.checksum());
+			CHECK(parent.checksum() == third.checksum());
+			CHECK(baseline.m_brain.checksum() == broad.m_brain.checksum());
+			CHECK(baseline.m_transform == broad.m_transform);
+			CHECK(baseline.m_life.changed_weights == 0);
+			CHECK(std::abs(standard.opponent_weight()) <= 0.01f);
+			CHECK(std::abs(broad.opponent_weight()) <= 0.05f);
+			CHECK(standard.m_life.plant_delta <= 0.04f);
+			CHECK(broad.m_life.plant_delta <= 0.2f);
+			if(type == Agent::AgentType::PREDATOR) CHECK(broad.m_life.plant_delta == 0);
+			standard_changes += standard.m_life.changed_weights;
+			broad_changes += broad.m_life.changed_weights;
+			CHECK(parent.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY).checksum() == third.reproduce(ResponseMutation::BASELINE, Agent::BirthMode::LEGACY).checksum());
+		}
+		CHECK(standard_changes > 0);
+		CHECK(broad_changes > standard_changes);
+	}
+	std::mt19937 rng(999);
+	for(int i=0; i<500; ++i)
+	{
+		float weight = i%2 ? 1.f : -1.f;
+		mutate_response(weight, ResponseMutation::BROAD, rng);
+		CHECK(std::abs(weight) <= 1);
+	}
+}
+
+TEST_CASE(surplus_birth_leaves_adult_full_and_credits_meals_once)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.movement_energy_cost_per_unit = 0;
+	Simulation world(0,0,100,config);
+	auto parent = make_agent(Agent::AgentType::PREDATOR, glm::vec3(0), 195);
+	CHECK(!parent.canReproduce());
+	parent.consume_food_energy(50);
+	CHECK_NEAR(parent.offspring_reserve(),50,1e-5f);
+	CHECK(!parent.canReproduce());
+	CHECK(parent.prepare_update(world));
+	CHECK_NEAR(parent.m_last_energy_reward,49.97f/50,1e-5f);
+	parent.consume_food_energy(15.03f);
+	CHECK(parent.canReproduce());
+	const float before = parent.m_energy + parent.offspring_reserve();
+	auto child = parent.reproduce();
+	CHECK_NEAR(parent.m_energy+child.m_energy,before,1e-4f);
+	CHECK_NEAR(parent.hunger(),0,1e-5f);
+	CHECK_NEAR(child.m_energy,65,1e-5f);
+	CHECK(!child.canReproduce() && !parent.canReproduce());
+	CHECK(child.offspring_reserve() == 0 && parent.offspring_reserve() == 0);
+	CHECK(child.opponent_weight() == parent.opponent_weight());
+	CHECK(parent.prepare_update(world));
+	CHECK(child.prepare_update(world));
+	CHECK_NEAR(parent.m_last_energy_reward,15.0f/50,1e-5f);
+	CHECK_NEAR(child.m_last_energy_reward,-0.03f/50,1e-5f);
+}
+
+TEST_CASE(feeder_surplus_protects_parent_and_credits_storage_once)
+{
+	SimulationConfig config;
+	config.worker_count = 1;
+	config.movement_energy_cost_per_unit = 0;
+	Simulation world(0, 0, 100, config);
+	auto parent = make_agent(Agent::AgentType::FEEDER, glm::vec3(0), 165);
+	parent.consume_food_energy(50);
+	CHECK_NEAR(parent.offspring_reserve(), 50, 1e-5f);
+	CHECK(!parent.canReproduce());
+	CHECK(parent.prepare_update(world));
+	CHECK_NEAR(parent.m_last_energy_reward, 49.98f/50, 1e-5f);
+	parent.consume_food_energy(6);
+	CHECK(parent.canReproduce());
+	CHECK_NEAR(parent.offspring_reserve(), 55, 1e-5f);
+	const float before = parent.m_energy;
+	CHECK_NEAR(before, 165 - 0.98f*0.25f, 1e-4f);
+	auto child = parent.reproduce();
+	CHECK_NEAR(parent.m_energy, before, 1e-5f);
+	CHECK_NEAR(child.m_energy, 55, 1e-5f);
+	CHECK(parent.offspring_reserve() == 0 && child.offspring_reserve() == 0);
+	CHECK(!child.canReproduce() && !parent.canReproduce());
+	CHECK(parent.prepare_update(world));
+	CHECK(child.prepare_update(world));
+	CHECK_NEAR(parent.m_last_energy_reward, (5 - 0.98f*0.25f)/50, 1e-5f);
+	CHECK_NEAR(child.m_last_energy_reward, -0.02f/50, 1e-5f);
+}
+
 TEST_MAIN
+
+TEST_CASE(swimming_charges_acceleration_and_cubic_cruise)
+{
+	using linear_motion::swim_units;
+	CHECK(swim_units(0, 0) == 0);
+	CHECK(swim_units(1, 0.95f) == 0);
+	CHECK(swim_units(0.5f, 0.5f) == 0.5f);
+	CHECK(swim_units(1, 1) == 4);
+	CHECK(swim_units(0.45f, 0.5f) > swim_units(0.5f, 0.5f));
+}

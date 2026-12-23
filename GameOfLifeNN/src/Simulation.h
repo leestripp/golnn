@@ -32,6 +32,7 @@ struct Food {
     glm::vec3 position;
 	std::size_t age_ticks = 0;
 	float variation = 0.0f;
+	double minerals = 1;
 };
 
 // A simple struct to represent a sound event in the world for one tick
@@ -46,6 +47,8 @@ public:
 	// Call before starting the tick thread and after joining it.
 	bool start_history(const std::string& path);
 	void finish_history();
+	bool start_agent_history(const std::string& path);
+	void finish_agent_history();
     Simulation(size_t initial_agents, size_t initial_food, float world_size, SimulationConfig config = {});
 	~Simulation();
 	
@@ -78,6 +81,7 @@ public:
     static constexpr float SPATIAL_CELL_SIZE = 30.0f;
     void rebuild_spatial_grids();
 	state_checksum::type state_checksum() const;
+	const VoxelWorld& environment() const { return m_voxels; } // Headless, between ticks only.
 	const SimulationConfig& get_config() const { return m_config; }
 	std::size_t worker_count() const;
 	EcologyStats ecology_stats() const;
@@ -108,9 +112,17 @@ private:
 	void train_movement_brains();
 	void write_telemetry(bool force = false);
 	void write_header();
+	void record_agent(const Agent& agent, const char* event, std::size_t tick);
+	void sample_agents();
+	std::unique_ptr<std::ofstream> m_agent_log;
+	std::size_t m_next_id = 1;
 	bool m_history = false;
 	void publish_render_snapshot();
 	void rebuild_agent_grids();
+	void resolve_contacts(bool swept);
+	SpatialGrid m_contact_grid;
+	std::size_t m_contact_corrections = 0;
+	bool m_new_bodies = true;
 	void rebuild_food_grids();
     void handle_agent_interactions();
     void cleanup_dead_agents_and_spawn_offspring();
@@ -125,8 +137,10 @@ private:
 	static constexpr float MIN_DIST_TO_EAT_SQ = 1.0f;			// Squared distance to eat food (1 unit)
 	static constexpr float PREDATION_DISTANCE_SQ = 1.0f;			// Squared distance for a predator to attack (1 unit)
 	// Predation is now a direct energy transfer. The drain from prey equals the gain for the predator.
-	static constexpr float PREDATION_ENERGY_TRANSFER = 5.0f;	// Energy transferred from prey to predator
+	static constexpr float PREDATION_DAMAGE = 5.0f;	// Feeder damage independent of intake
 	SimulationConfig m_config;
+	VoxelWorld m_voxels;
+	std::size_t m_grown = 0, m_initial_plants = 0;
 	std::mt19937 m_rng;
 	std::mt19937 m_plant_rng;
 	bool m_profiles_swapped = false;

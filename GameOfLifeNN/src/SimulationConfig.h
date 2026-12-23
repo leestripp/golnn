@@ -7,6 +7,9 @@
 #include <string>
 
 #include "BrainCatalog.h"
+#include "Agent.h"
+#include "VoxelWorld.h"
+#include "ResponseMutation.h"
 #include "VisualMotion.h"
 
 enum class FoodRegrowthMode
@@ -20,6 +23,14 @@ enum class FoodRegrowthMode
 struct SimulationConfig
 {
 	std::uint32_t seed = std::random_device{}();
+	VoxelSettings voxels;
+	std::size_t plant_warmup_ticks = 0;
+	Agent::BirthMode feeder_birth = Agent::BirthMode::SURPLUS;
+	Agent::BirthMode predator_birth = Agent::BirthMode::SURPLUS;
+	// Zero preserves unrestricted intake for historical comparisons.
+	float intake_capacity = 0;
+	float predator_hit_gain = 5.0f;
+	ResponseMutation response_mutation = ResponseMutation::BASELINE;
 	std::size_t max_agents = 1000;
 	std::size_t max_food = 1000;
 	float predator_spawn_probability = 0.1f;
@@ -65,12 +76,15 @@ struct SimulationConfig
 	float max_angular_acceleration_deg = 0.5f;
 	float angular_drag = 0.1f;
 	// Translation uses world units per tick squared and fractional drag per tick.
+	float agent_radius = 0.45f; // Zero disables sphere contact.
 	bool linear_inertia = true;
 	float max_linear_acceleration = 0.05f;
 	float linear_drag = 0.05f;
 	// Shared propulsion model: translation magnitude is throttle and only actual
 	// accepted displacement costs energy. Resting and clamped motion are free.
+	bool swim_cost = false;
 	float movement_energy_cost_per_unit = 0.02f;
+	float predator_movement_multiplier = 1.0f;
 	float predator_basal_cost = 0.03f;
 	// Small-brain upkeep is included in basal metabolism.
 	float energy_per_extra_neuron = 0.00002f;
@@ -94,7 +108,7 @@ struct SimulationConfig
 	bool spread_initial_food = false; // GUI opts in, historical benchmarks retain clustered starts.
 	float vegetation_cluster_probability = 0.75f;
 	float vegetation_cluster_radius = 1.0f;
-	float target_beneficial_plants_per_feeder = 1.0f;
+	float target_beneficial_plants_per_feeder = 2.0f;
 	std::size_t food_balance_interval_ticks = 30;
 	std::size_t max_food_per_balance = 50;
 	std::size_t emergency_food_spawn = 2;

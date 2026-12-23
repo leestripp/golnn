@@ -114,6 +114,8 @@ bool Agent::prepare_update(const Simulation& world)
 	m_movement_pending = false;
 	m_velocity = (glm::vec3(m_transform[3]) - glm::vec3(m_prev_transform[3])) / MAX_SPEED;
 	m_age++;
+	// One unit of recent intake clears each tick, including while resting.
+	m_intake_load = std::max(0.0f, m_intake_load - 1.0f);
 	food_policy.advance(world.get_config().energy_reward_learning);
 	// Thermoregulation saves body heat only. Both species pay neural upkeep.
 	m_energy -= metabolic_energy_decay(world) + static_cast<float>(m_extra_neurons)
@@ -196,23 +198,41 @@ bool Agent::sees(glm::vec3 offset) const
 	return dot >= 0.0f || dot * dot <= 0.75f * distance_sq;
 }
 
-void Agent::consume_food_energy(const float amount)
+void Agent::consume_food_energy(float amount, BirthMode birth, float capacity)
 {
 	if(amount <= 0.0f)
 	{
 		m_energy += amount;
 		return;
 	}
+	// Apply the same digestive constraint before dividing usable energy
+	// between the adult and offspring. A birth never resets intake load.
+	float penalty = 0;
+	if(capacity > 0)
+	{
+		const float accepted = std::min(amount, std::max(0.0f, capacity - m_intake_load));
+		m_intake_load += accepted;
+		penalty = OVEREATING_EXCESS_PENALTY * (amount - accepted);
+		m_life.overload_cost += penalty;
+		amount = accepted;
+	}
 	m_energy += amount;
 	const float reserve = satiation_energy();
 	if(m_energy > reserve)
 	{
-		// Surplus food is not free storage. Excess beyond a healthy reserve is
-		// discarded and digestion costs 25% of that excess. The next-tick generic
-		// energy reward therefore discourages overeating without a food label.
-		const float excess = m_energy - reserve;
+		float excess = m_energy - reserve;
+		if(birth == BirthMode::SURPLUS)
+		{
+			// Commit surplus once. Credit the meal before the transfer, never
+			// the later birth. Unused excess still incurs the digestion cost.
+			const float saved = std::min(excess, newborn_energy() - m_offspring_reserve);
+			m_offspring_reserve += saved;
+			m_previous_tick_energy -= saved;
+			excess -= saved;
+		}
 		m_energy = reserve - OVEREATING_EXCESS_PENALTY * excess;
 	}
+	m_energy -= penalty;
 }
 
 float Agent::metabolic_energy_decay(const Simulation& world)
@@ -277,6 +297,14 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 	}
 	if(config.energy_reward_learning && m_movement_action_pending && !has_movement_teacher_target())
 	{
+		// Measure only credit actually sent to the autonomous motor policy.
+		++m_life.motor_credits;
+		if(m_last_energy_advantage > 0)
+		{
+			++m_life.positive_credits;
+			m_life.positive_advantage += m_last_energy_advantage;
+		}
+		else m_life.negative_advantage += m_last_energy_advantage;
 		// Recreate the exact command + transform input that produced the action.
 		// The brain's present hidden state is restored immediately afterwards.
 		const glm::mat4 present_state = m_brain.get_state();
@@ -290,7 +318,7 @@ void Agent::learn_from_energy_reward(const Simulation& world, const float energy
 	m_movement_action_pending = false;
 }
 
-void Agent::finish_update(const Simulation& world)
+void Agent::finish_update(const Simulation& world, bool defer_cost)
 {
 	if(!m_movement_pending) return;
 	if(!has_movement_teacher_target())
@@ -339,13 +367,30 @@ void Agent::finish_update(const Simulation& world)
 	current_pos.y = std::clamp(current_pos.y, -half_world_size, half_world_size);
 	current_pos.z = std::clamp(current_pos.z, -half_world_size, half_world_size);
 	m_transform[3] = glm::vec4(current_pos, 1.0f);
+	if(world.get_config().swim_cost)
+		m_precontact_speed = glm::distance(current_pos, glm::vec3(m_prev_transform[3]));
+	if(!defer_cost) settle_motion(world);
+}
+
+void Agent::settle_motion(const Simulation& world)
+{
+	if(!m_movement_pending) return;
+	const glm::vec3 current_pos = m_transform[3];
 	// Both types use translation magnitude as throttle. Charge only accepted
 	// world-space displacement after boundary clamping. Predator energy REINFORCE
 	// therefore learns whether movement was worth its cost; feeder teachers can
 	// request rest through exactly the same propulsion model.
 	const float accepted_distance = glm::distance(current_pos, glm::vec3(m_prev_transform[3]));
-	m_energy -= std::max(0.0f, world.get_config().movement_energy_cost_per_unit)
-		* accepted_distance;
+	const auto& config = world.get_config();
+	const float multiplier = m_type == AgentType::PREDATOR ? config.predator_movement_multiplier : 1.0f;
+	// A contact may push an agent farther than it swam.
+	const float units = config.swim_cost
+		? linear_motion::swim_units(glm::length(m_velocity) * MAX_SPEED,
+			std::min(m_precontact_speed, accepted_distance))
+		: accepted_distance;
+	const float cost = std::max(0.0f, config.movement_energy_cost_per_unit) * multiplier * units;
+	m_energy -= cost;
+	m_life.propulsion += cost;
 	m_brain.set_state(m_transform);
 
 	const float max_energy = (m_type == AgentType::PREDATOR) ? PREDATOR_ENERGY_TO_REPRODUCE : FEEDER_ENERGY_TO_REPRODUCE;
@@ -946,7 +991,9 @@ bool Agent::isDead() const
 	return m_energy <= 0.0f || m_age > MAX_AGE;
 }
 
-bool Agent::canReproduce() const {
+bool Agent::canReproduce(BirthMode birth) const {
+	if(birth == BirthMode::SURPLUS)
+		return !isDead() && m_offspring_reserve >= newborn_energy();
 	if (m_type == AgentType::PREDATOR) {
 		return m_energy >= PREDATOR_ENERGY_TO_REPRODUCE;
 	} else {
@@ -977,13 +1024,20 @@ void Agent::restart_trial(const Simulation& world, const glm::mat4& start, std::
 	*this = std::move(fresh);
 }
 
-Agent Agent::reproduce() {
-	// Halve parent's energy for the child
-	m_energy /= 2.0f;
-	// Compare against the parent's share after transfer, preserving any food
-	// gain or environmental loss since the last observation.
-	m_previous_tick_energy -= m_energy;
-	float child_energy = m_energy;
+Agent Agent::reproduce(ResponseMutation mode, BirthMode birth) {
+	float child_energy;
+	if(birth == BirthMode::SURPLUS)
+	{
+		if(!canReproduce(birth)) throw std::logic_error("Unfunded birth");
+		child_energy = newborn_energy();
+		m_offspring_reserve -= child_energy;
+	}
+	else
+	{
+		m_energy /= 2.0f;
+		child_energy = m_energy;
+		m_previous_tick_energy -= child_energy;
+	}
 
 	// Create a copy of the parent's brain
 	ls3DRNN child_brain = m_brain;
@@ -1000,8 +1054,9 @@ Agent Agent::reproduce() {
 
 	// Create the new agent. Learning rate is randomized by passing -1.
 	// Only policy parameters and autonomy carry over from the parent.
+	const auto child_seed = m_rng();
 	Agent child(std::move(child_brain), child_transform, m_type, -1.0f, child_energy,
-		state_hidden_dim(m_brain_tier), m_rng(), m_brain_tier);
+		state_hidden_dim(m_brain_tier), child_seed, m_brain_tier);
 	
 	// Preserve the learned state policy across generations, with the same
 	// bounded mutation process used for the movement brain.
@@ -1014,6 +1069,26 @@ Agent Agent::reproduce() {
 	child.food_policy.inherit(food_policy);
 	child.m_visual_motion.inherit(m_visual_motion);
 	child.m_opponent_motion.inherit(m_opponent_motion);
+	if(mode != ResponseMutation::BASELINE)
+	{
+		// Independent stream leaves the parent's policy and future birth draws intact.
+		std::mt19937 mutations(child_seed ^ 0x74ae315bu);
+		child.m_opponent_motion.mutate(mode, mutations, true);
+		auto& life = child.m_life;
+		life.opponent_delta = child.opponent_weight() - opponent_weight();
+		life.changed_weights = life.opponent_delta != 0;
+		if(m_type == AgentType::FEEDER)
+		{
+			child.food_policy.mutate(mode, mutations);
+			child.m_visual_motion.mutate(mode, mutations, false);
+			for(auto delta : {child.food_policy.weights()-food_policy.weights(),
+				child.visual_weights()-visual_weights()})
+			{
+				life.plant_delta += std::abs(delta.x) + std::abs(delta.y);
+				life.changed_weights += (delta.x != 0) + (delta.y != 0);
+			}
+		}
+	}
 	
 	return child;
 }
@@ -1021,6 +1096,8 @@ Agent Agent::reproduce() {
 state_checksum::type Agent::checksum() const
 {
 	auto hash = state_checksum::initial;
+	if(m_intake_load != 0) state_checksum::add(hash, m_intake_load);
+	if(m_offspring_reserve != 0) state_checksum::add(hash, m_offspring_reserve);
 	food_policy.checksum(hash);
 	m_visual_motion.checksum(hash);
 	m_opponent_motion.checksum(hash);
