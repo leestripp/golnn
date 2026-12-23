@@ -4,7 +4,7 @@
 
 ## Current teacher-free voxel tank
 
-Start with [two recoveries and the exact replay command](recovery/README.md). The historical studies below use different mechanics. Keep their results separate.
+Start with the [60,000-tick replay](long-run.md) for the current tank. The [two earlier recoveries](recovery/README.md) used different plant placement and ceilings. Keep historical studies separate.
 
 | Study | What it measures |
 |---|---|
@@ -86,7 +86,7 @@ This is an example comparison. A full study needs a frozen hypothesis, code revi
 | `thermoregulation_only` | Off | Argmax | On |
 | `combined` | On | Sampled | On |
 
-The default runner includes all except `sampled_control`. All five retain the teacher schedule, feeder motor supervision, separate state exploration and predator movement noise. Turning off energy updates also stops personal and observed food updates. The sampled control keeps state sampling matched. Comparing `baseline` with `combined` changes more than one factor.
+The default runner includes all except `sampled_control`. Teacher schedules and supervised feeder motion only apply to historical builds. Current variants run autonomously. Turning off energy updates also stops personal and observed food updates. The sampled control keeps state sampling matched. Comparing `baseline` with `combined` changes more than one factor.
 
 The Python runner stores end-of-run summaries. Use `golnn_bench` directly for observation controls, reversals and interval telemetry. The runner resumes by variant and seed and checks the schema and propulsion setting, but it cannot detect every change to the build or protocol. Never reuse a CSV for another configuration. The propulsion cost applies to both species.
 

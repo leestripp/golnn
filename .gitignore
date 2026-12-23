@@ -3,3 +3,6 @@ build/
 build-*/
 
 .daedalus/
+
+# Local Remotion production and renders
+/video/

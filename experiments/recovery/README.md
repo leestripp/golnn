@@ -1,5 +1,7 @@
 # Two recoveries in the shared-endurance tank
 
+> Historical environment. For the current plant patches and memory guards see the [long replay](../long-run.md).
+
 Both teacher-free runs reached a sampled low of **31 feeders alongside
 609 predators**, one sample apart. Both species were still alive when each
 run was stopped. The [population history](populations.csv) includes every

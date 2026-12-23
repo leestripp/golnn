@@ -1,6 +1,6 @@
 # Voxel tank
 
-Run `./tools/voxel_tank.sh` from a terminal after building. Press Enter for a default. The launcher disables teachers and enables both learned motion responses. Each launch starts a fresh history. The suggested seed is 42. For the [two recoveries](../experiments/recovery/README.md), enter 3196691893 or 1482433354. For a plant-only world set starting agents to zero. Direct launches without voxel settings retain the original environment and teaching defaults.
+Run `./tools/voxel_tank.sh` after building. Press Enter for each default. The launcher suggests seed 42. Use `512652399` for the [long replay](../experiments/long-run.md). Both motion responses learn autonomously. Set starting agents to zero for a plant-only world. Each launch starts a fresh history. A direct launch without voxel settings uses legacy vegetation. The [earlier recoveries](../experiments/recovery/README.md) predate the current patch model.
 
 | Setting | GUI environment variable | Headless option | Default in launcher |
 |---|---|---|---|

@@ -3,9 +3,9 @@
 > Both species now start autonomous. Teacher paths survive only as source comments. Descriptions of supervised runs and schedules below refer to revision `4f5a7f3` and earlier.
 [Run the simulation](../Readme.md) · [Read the measurements](../experiments/README.md) · [Research plan](../plan.md)
 
-The central distinction is **who chooses the goal, who executes it, and who decides to eat**. A feeder can choose its own state while a teacher still supplies the direction used for movement training. At contact, a separate predictor decides whether to bite. A predator learns movement without a pursuit teacher, but the environment resolves contact automatically.
+The state network selects a state. The movement network produces translation and rotation commands. A separate feeder predictor decides whether to bite on contact. The environment resolves predator attacks on contact. Neither species receives a teacher target.
 
-The [recovery runs](../experiments/recovery/README.md) use the voxel launcher with both teachers disabled. Teacher schedules below apply only when supervision is enabled. Headless benchmark defaults preserve the older controls.
+See the [60,000-tick replay](../experiments/long-run.md) for population observations. The [earlier recoveries](../experiments/recovery/README.md) used a different environment.
 
 ## One tick
 
@@ -43,11 +43,15 @@ Opponent and food vision are capped at half the world width. Vision spans 300 de
 
 The GUI uses mixed batches by default. After applying the population cap, the simulation rounds the requested predator share to the nearest whole agent. It divides each species among the three catalog tiers with counts differing by at most one. Seeded shuffles allocate remainders and randomize processing order. Manual single-tier spawns and single-tier benchmarks retain the original per-agent predator draw. Each child inherits its parent’s tier. Reproduction never rebalances the population. The small brain’s 108 hidden neurons are included in body metabolism. Both species pay 0.00002 energy per tick for each additional catalog hidden neuron across both networks. This experimental rate adds 0.00216 for medium and 0.00488 for large brains, independently of group savings and movement. Custom test brains retain flat costs. History records `energy_per_extra_neuron`. Use `--flat-metabolism` for historical comparisons.
 
+### Historical supervision (retired)
+
 The feeder state teacher chooses FLEE for a visible predator, HUNT for visible food below 90% of reproduction energy when safe, otherwise ROAM. The predator teacher always chooses ROAM. The other available states are IDLE, REST, GRAZE, EXPLORE and INVESTIGATE. State names alone establish neither a successful movement nor an intention.
 
 With teachers enabled, after 300 ticks founders increase autonomy over 2,000 ticks. Autonomy controls the probability of leaving the teacher and scales down state supervision. On that path, 5% of choices use uniform exploration by default. Other choices use the sampled state policy with energy learning enabled. Offspring inherit autonomy. A zero ramp keeps new founders teacher-controlled.
 
 During supervision the feeder state input includes teacher-goal alignment. After selection, the movement goal reflects the chosen state and boundary context. Feeder motor training continues even at 100% state autonomy. Neither teacher distinguishes plants by nutrition. Predators have zero teacher-goal channels and no supervised motor target.
+
+### Current motion physics
 
 The movement network produces three translation components and four quaternion residuals. Adding one to the scalar quaternion component anchors a zero command at identity. Translation is limited to one world unit per tick.
 

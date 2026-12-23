@@ -2,7 +2,7 @@
 
 # AGENTS.md — GameOfLifeNN
 
-Work on `main`. Use `build/` for routine development, tests and benchmarks. See [the shared-endurance handoff](HANDOFF.md) for the current baseline and next experiments.
+Work on `main`. Use `build/` for routine development, tests and benchmarks. See [the current handoff](HANDOFF.md) for the current baseline and next experiments.
 
 **Core experiment.** Test what agents learn from sensors and energy preservation. Hunger and satiation are shared physiological inputs. Keep teacher supervision separate from evidence of autonomous learning. Freeze hypotheses and settings before full experiments, retain negative findings and never tune rules after seeing outcomes merely to obtain survival, pursuit, feeding or flocking.
 
@@ -10,7 +10,7 @@ Work on `main`. Use `build/` for routine development, tests and benchmarks. See 
 
 - [User guide](Readme.md) covers installation, controls and history. [Model reference](docs/model.md) documents the tick, neural inputs, energy and interactions.
 - [Experiment guide](experiments/README.md) distinguishes telemetry, controls and archived model generations. [Research plan](plan.md) tracks outstanding work.
-- The [voxel recovery runs](experiments/recovery/README.md) used teachers off, 60-tick responses, shared endurance 1 and a 1.25× predator propulsion multiplier. Use `./tools/voxel_tank.sh` for this setup.
+- The [long replay](experiments/long-run.md) used seed 512652399 and automatic memory guards. Keep media and run exports outside Git. The earlier [voxel recovery runs](experiments/recovery/README.md) used teachers off, 60-tick responses, shared endurance 1 and a 1.25× predator propulsion multiplier. Use `./tools/voxel_tank.sh` for this setup.
 - The historical stock run on seed 1073256351 ended with 904 feeders at tick 10,394. Predators were gone by tick 4,800. Clustering and population-level food discrimination require controlled follow-up.
 
 ## Architecture
@@ -19,7 +19,7 @@ The GUI defaults to balanced mixed batches. Headless defaults retain the small-t
 
 The C++23 core runs independently of GTK. Each agent owns an eight-state recurrent policy and a movement network with a 4×4 transform as hidden state. Feeders also use a two-weight bite predictor. Offspring inherit the parent's tier, mutated neural policies, autonomy and food weights. Clear hidden decision memory, gradients and pending credit. Synchronize the newborn's pose, previous pose and movement state after clamping.
 
-With teachers enabled, feeder movement receives supervision throughout life. Predator movement learns from sampled action outcomes. The state teacher supplies ROAM only to predators. Predators attack nearby feeders before eating meat. They cannot attack other predators. Deaths in voxel worlds return minerals to local organic matter. No deaths spawn meat. Non-voxel worlds default to bounded adaptive regrowth.
+Teacher paths are commented out. In historical builds with teachers enabled, feeder movement receives supervision throughout life. Predator movement learns from sampled action outcomes. The state teacher supplies ROAM only to predators. Predators attack nearby feeders before eating meat. They cannot attack other predators. Deaths in voxel worlds return minerals to local organic matter. No deaths spawn meat. Non-voxel worlds default to bounded adaptive regrowth.
 
 ## Build and verification
 
@@ -79,7 +79,7 @@ cmake --build build --target cppcheck
   1 unit; 25% seed new patches. `vegetation_cluster_probability = 0` restores uniform
   spawning. Propagation is transitive (children can leave the founder's radius), and
   Voxel growth uses local light, temperature and nutrients. Keep spawning serial and deterministic.
-- State autonomy: 300 teacher ticks, then a 2,000-tick handover ramp and 5% bounded
+- Historical state autonomy: 300 teacher ticks, then a 2,000-tick handover ramp and 5% bounded
   exploration (`SimulationConfig`). Teacher gradients fade with autonomy. Offspring
   inherit and mutate both brains plus autonomy; do not randomize the state brain on
   reproduction. New states are REST/GRAZE/EXPLORE/INVESTIGATE. Autonomous policy states

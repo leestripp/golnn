@@ -1,4 +1,4 @@
-# GameOfLifeNN · golnn
+# GoLNN · Game of Life Neural Network
 
 [Sphere contacts for all agents](docs/model.md#agent-contacts) · [Collision pilot](experiments/collisions/README.md)
 
@@ -8,13 +8,15 @@
 
 [Current handoff](HANDOFF.md) · [Research plan](plan.md)
 
-GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow predators move through a bounded 3D world, spend energy, find food and pass learned policies to their offspring. The experiment asks which behaviours tiny agents can learn from sensory experience and energy outcomes, and which still depend on teaching.
+GameOfLifeNN is a C++23 artificial-life simulation. Blue feeders and yellow predators move through a bounded 3D world, spend energy, find food and pass learned policies to their offspring. The experiment asks which behaviours tiny agents can learn from sensory experience and energy outcomes, and how those behaviours change across generations. Both species start without teachers.
 
-**Both species survived two teacher-free runs.** Feeders recovered from 31 to 477 on seed 3196691893 and from 31 to 443 on seed 1482433354. Both runs still had predators at close. See the [matched timeline, ancestry and limitations](experiments/recovery/README.md).
+**Both species survived 60,000 ticks in one untouched voxel tank.** Feeders recovered from 28 to 514. The run ended with 714 predators. Population swings narrowed over three equal periods. See the [measurements and limitations](experiments/long-run.md).
 
-After building, run `./tools/voxel_tank.sh` for the shared-endurance tank. Accept the defaults and enter either seed. The launcher suggests seed 42. A bare `./build/GameOfLifeNN/golnn` starts the older environment with supervision enabled.
+After building, run `./tools/voxel_tank.sh` and enter seed `512652399` for the world shown in the film. Accept the other defaults. A direct GUI launch uses the older environment. Both paths are autonomous.
 
 ### Earlier comparisons
+
+The [two earlier recoveries](experiments/recovery/README.md) used the previous plant distribution and population limits.
 
 In an earlier untouched run with 100 starting agents, 904 feeders remained at tick 10,394. An individual can live for at most 5,000 ticks. The population persisted through turnover, but all predators were gone by tick 4,800.
 
